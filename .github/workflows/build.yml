@@ -1,0 +1,59 @@
+name: Сборка APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
+          test -x "$ANDROID_HOME/build-tools/34.0.0/apksigner"
+      - name: Тесты и компиляция
+        run: bash ./gradlew --no-daemon testReleaseUnitTest assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease -x lintVitalReportRelease
+      - name: Lint (не останавливает сборку)
+        continue-on-error: true
+        run: bash ./gradlew --no-daemon lintRelease
+      - name: Подпись
+        if: env.KEYSTORE_BASE64 != '' && env.KEYSTORE_PASSWORD != ''
+        run: |
+          umask 077
+          mkdir -p signing
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > signing/volna-release.p12
+          printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n' > signing/volna-signing-password.txt
+          SKIP_LINT=1 bash build-release.sh
+          rm -rf signing
+      - name: Нет ключа подписи
+        if: env.KEYSTORE_BASE64 == '' || env.KEYSTORE_PASSWORD == ''
+        run: echo "::error::Код собран, но APK не подписан. Добавьте секреты KEYSTORE_BASE64 и KEYSTORE_PASSWORD." && exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Volna-APK
+          path: dist/*.apk
+          retention-days: 14
+      - name: Выпуск
+        run: |
+          version=$(sed -n "s/.*versionName '\([^']*\)'.*/\1/p" app/build.gradle)
+          if gh release view "v$version" > /dev/null 2>&1; then
+            gh release upload "v$version" "dist/Volna-$version.apk" --clobber
+          else
+            gh release create "v$version" "dist/Volna-$version.apk" --title "Волна $version" --notes-file CHANGELOG.md --target "$GITHUB_SHA"
+          fi

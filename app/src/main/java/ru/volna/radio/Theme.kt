@@ -1,0 +1,62 @@
+package ru.volna.radio
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Color
+import android.os.Build
+import androidx.core.graphics.ColorUtils
+
+/** Одна тема описывает окно программы и виджет: top/bottom — «стекло» виджета, edge — светлая кромка. */
+class Look(
+ val id:String,val title:String,val light:Boolean,
+ val bg:Int,val card:Int,val line:Int,val selected:Int,val raised:Int,
+ val text:Int,val muted:Int,val top:Int,val bottom:Int,val edge:Int,val opacity:Int
+)
+private fun hex(s:String)=Color.parseColor(s)
+val LOOKS=listOf(
+ Look("graphite","Graphite · графит",false,hex("#08090A"),hex("#17191C"),hex("#282B30"),hex("#1F2C40"),hex("#24272C"),Color.WHITE,hex("#A9B0B9"),hex("#26282C"),hex("#121316"),0x2effffff,87),
+ Look("smoked","Smoked Glass · дымчатое стекло",false,hex("#1D1F22"),hex("#32353A"),hex("#44484E"),hex("#414F63"),hex("#464A51"),Color.WHITE,hex("#C3C8CF"),hex("#5C6067"),hex("#34373C"),0x4dffffff,79),
+ Look("frost","Light Frost · светлый иней",true,hex("#DFE2E6"),hex("#F4F5F7"),hex("#D6DADE"),hex("#D3E2F8"),Color.WHITE,hex("#14161A"),hex("#4A515B"),hex("#F6F7F9"),hex("#D0D4DA"),0xbfffffff.toInt(),91),
+ Look("navy","Тёмно-синяя · как раньше",false,hex("#060A12"),hex("#141F31"),hex("#25344B"),hex("#1D3A66"),hex("#1F2E47"),Color.WHITE,hex("#A5B6CB"),hex("#203144"),hex("#0E1828"),0x44ffffff,82)
+)
+const val SYSTEM_ACCENT=1
+private const val BLUE=0xff3987ff.toInt()
+
+fun Context.night()=resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES
+fun Context.look(id:String):Look=(if(id=="auto")(if(night())"graphite" else "frost") else id).let{v->LOOKS.find{it.id==v}?:LOOKS[0]}
+fun Context.appLook()=look(str("theme","graphite"))
+
+/** Акцент для заливок: выбранный цвет либо цвет обоев (Android 12 и новее). */
+fun Context.accent(raw:Int):Int=when{
+ raw==0->BLUE
+ raw==SYSTEM_ACCENT->if(Build.VERSION.SDK_INT>=31)getColor(android.R.color.system_accent1_400) else BLUE
+ else->raw or 0xff000000.toInt()
+}
+/** Тот же цвет, но читаемый как текст: затемняется или осветляется до контраста 4,5:1. */
+fun readable(color:Int,ground:Int):Int{
+ var c=color
+ val target=if(ColorUtils.calculateLuminance(ground)>.4)Color.BLACK else Color.WHITE
+ repeat(12){
+  if(ColorUtils.calculateContrast(c,ground)>=4.5)return c
+  c=ColorUtils.blendARGB(c,target,.12f)
+ }
+ return c
+}
+fun onAccent(c:Int)=if(ColorUtils.calculateLuminance(c)>.42)0xff10151c.toInt() else Color.WHITE
+
+/** Готовое оформление виджета k: "" — общее, номер — отдельный виджет, "N" — карточка в шторке. */
+class Style(val look:Look,val accent:Int,val ink:Int,val opacity:Int,val radius:Int,val font:Int)
+fun Context.themeId(k:String)=when{
+ k=="N"->str("wthemeN","graphite")
+ else->str("wtheme$k",str("wtheme","smoked"))
+}
+fun Context.style(k:String):Style{
+ val id=themeId(k)
+ val look=if(id=="app")appLook() else look(id)
+ fun value(key:String,d:Int,themed:Boolean):Int=when{
+  p.contains(key+k)->num(key+k,d)
+  k=="N"||themed&&p.contains("wtheme$k")->d
+  else->num(key,d)
+ }
+ return Style(look,readable(accent(value("accent",0,false)),look.bottom),value("ink",look.text,true),value("opacity",look.opacity,true).coerceIn(0,100),
+  value("radius",20,false).coerceIn(0,40),value("font",16,false).coerceIn(11,22))
+}
