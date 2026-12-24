@@ -1,0 +1,778 @@
+package ru.volna.radio
+import android.app.*
+import android.content.*
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.*
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.*
+import android.text.TextUtils
+import android.view.*
+import android.widget.*
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
+
+class Main:Activity(){
+ // Состояние экрана. Переживает разворот Fold и пересоздание окна.
+ private var settings=false
+ private var page=""
+ private var group=""
+ private var query=""
+ private var fav=false
+ private var wid=""
+ private var notice=false
+
+ private lateinit var look:Look
+ private var accent=0
+ private var tint=0
+ private lateinit var col:LinearLayout
+ private var scroll:ScrollView?=null
+ private var resumed=false
+ private val handler=Handler(Looper.getMainLooper())
+ private val refresh=object:Runnable{override fun run(){if(!settings)playerState();handler.postDelayed(this,1000)}}
+
+ // ---------- Жизненный цикл ----------
+ override fun onCreate(b:Bundle?){
+  super.onCreate(b);channels()
+  if(!on("asked")&&Build.VERSION.SDK_INT>=33)permission()
+  b?.let{
+   settings=it.getBoolean("settings");page=it.getString("page","");group=it.getString("group","")
+   query=it.getString("query","");fav=it.getBoolean("fav");wid=it.getString("wid","");notice=it.getBoolean("notice")
+  }
+  show()
+ }
+ override fun onSaveInstanceState(b:Bundle){
+  super.onSaveInstanceState(b)
+  b.putBoolean("settings",settings);b.putString("page",page);b.putString("group",group)
+  b.putString("query",query);b.putBoolean("fav",fav);b.putString("wid",wid);b.putBoolean("notice",notice)
+ }
+ override fun onConfigurationChanged(c:Configuration){super.onConfigurationChanged(c);show(true)}
+ override fun onResume(){super.onResume();resumed=true;handler.removeCallbacks(refresh);handler.post(refresh);if(settings)update()}
+ override fun onPause(){resumed=false;stopWave();handler.removeCallbacks(refresh);super.onPause()}
+ @Deprecated("Deprecated in Java")
+ override fun onBackPressed(){
+  when{
+   settings&&page.isNotEmpty()->{page="";show()}
+   settings->{settings=false;show()}
+   query.isNotEmpty()||fav||group.isNotEmpty()->{query="";fav=false;group="";show()}
+   else->@Suppress("DEPRECATION") super.onBackPressed()
+  }
+ }
+ private fun open(p:String){settings=true;page=p;show()}
+
+ // ---------- Элементы ----------
+ private fun dp(n:Int)=(n*resources.displayMetrics.density+.5f).toInt()
+ private fun box(color:Int,r:Int)=GradientDrawable().apply{setColor(color);cornerRadius=dp(r).toFloat()}
+ private fun pressed(color:Int,r:Int)=android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(look.muted and 0xffffff or 0x33000000),box(color,r),box(Color.WHITE,r))
+ private fun toast(t:String)=Toast.makeText(this,t,Toast.LENGTH_LONG).show()
+ private fun LinearLayout.row()=LinearLayout(this@Main).also{it.gravity=Gravity.CENTER_VERTICAL;addView(it,LinearLayout.LayoutParams(-1,-2))}
+ private fun LinearLayout.gap(h:Int)=addView(View(this@Main),-1,dp(h))
+ private fun LinearLayout.label(t:String,size:Int=16,color:Int=look.text,weight:Boolean=false,bold:Boolean=false)=TextView(this@Main).also{v->
+  v.text=t;v.textSize=size.toFloat()+(if(size in 14..18)num("scale") else 0);v.setTextColor(color)
+  if(bold)v.setTypeface(null,Typeface.BOLD)
+  addView(v,if(weight)LinearLayout.LayoutParams(0,-2,1f) else LinearLayout.LayoutParams(-2,-2))
+ }
+ private fun TextView.one()=apply{setSingleLine();ellipsize=TextUtils.TruncateAt.END}
+ private fun symbol(path:String,color:Int,fill:Boolean=false):Bitmap{
+  val b=Bitmap.createBitmap(96,96,Bitmap.Config.ARGB_8888)
+  val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply{this.color=color;style=if(fill)Paint.Style.FILL else Paint.Style.STROKE;strokeWidth=1.8f;strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND}
+  Canvas(b).apply{scale(4f,4f);drawPath(androidx.core.graphics.PathParser.createPathFromPathData(path)!!,pen)}
+  return b
+ }
+ private fun LinearLayout.icon(desc:String,art:Bitmap,size:Int=44,pad:Int=10,action:()->Unit)=ImageView(this@Main).also{
+  it.contentDescription=desc;it.setImageBitmap(art);it.setPadding(dp(pad),dp(pad),dp(pad),dp(pad))
+  it.background=pressed(Color.TRANSPARENT,size/2);it.setOnClickListener{action()};addView(it,dp(size),dp(size))
+ }
+ private fun choose(t:String,items:List<String>,done:(Int)->Unit){AlertDialog.Builder(this).setTitle(t).setItems(items.toTypedArray()){_,i->done(i)}.show()}
+ private fun confirm(t:String,text:String,yes:String,done:()->Unit){
+  AlertDialog.Builder(this).setTitle(t).setMessage(text).setPositiveButton(yes){_,_->done()}.setNegativeButton("Отмена",null).show()
+ }
+ private fun fields(t:String,items:List<Pair<String,String>>,done:(List<String>)->Unit){
+  val l=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(22),dp(8),dp(22),0)}
+  val views=items.map{(hint,txt)->
+   l.addView(TextView(this).apply{text=hint;textSize=13f;setPadding(dp(4),dp(8),0,0)})
+   EditText(this).apply{setText(txt);setSingleLine();l.addView(this)}
+  }
+  AlertDialog.Builder(this).setTitle(t).setView(ScrollView(this).apply{addView(l)}).setPositiveButton("Сохранить"){_,_->done(views.map{it.text.toString().trim()})}.setNegativeButton("Отмена",null).show()
+ }
+
+ // ---------- Построение окна ----------
+ private fun show(keep:Boolean=false){
+  stopWave()
+  val y=if(settings&&keep)scroll?.scrollY?:0 else 0
+  stationList?.let{first=it.firstVisiblePosition;offset=it.getChildAt(0)?.top?:0}
+  stationList=null;scroll=null
+  look=appLook();accent=accent(num("accent"));tint=readable(accent,look.card)
+  setTheme(if(look.light)android.R.style.Theme_Material_Light_NoActionBar else android.R.style.Theme_Material_NoActionBar)
+  @Suppress("DEPRECATION")
+  window.apply{
+   statusBarColor=look.bg;navigationBarColor=look.bg
+   setBackgroundDrawable(ColorDrawable(look.bg))
+   decorView.systemUiVisibility=if(look.light)View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0
+  }
+  val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(look.bg);isFocusableInTouchMode=true}
+  setContentView(root)
+  if(!settings){home(root);return}
+  root.row().apply{
+   setPadding(dp(8),dp(6),dp(16),dp(6))
+   icon("Назад",symbol("M15,5L8,12L15,19",look.text)){@Suppress("DEPRECATION") onBackPressed()}
+   label(titles[page]?:"Настройки",24,look.text,true,true).setPadding(dp(4),0,0,0)
+  }
+  val s=ScrollView(this).apply{isFillViewport=true}
+  col=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(4),dp(16),dp(24))}
+  s.addView(col);root.addView(s,LinearLayout.LayoutParams(-1,0,1f));scroll=s
+  when(page){
+   "stations"->stationsPage();"net"->netPage();"widgets"->widgetPage();"notify"->notifyPage();"art"->artPage();"look"->lookPage()
+   else->mainPage()
+  }
+  s.post{s.scrollTo(0,y)}
+ }
+ private fun update(){Widget.refresh(this);show(true)}
+
+ // ---------- Плеер ----------
+ private lateinit var cover:ImageView
+ private lateinit var title:TextView
+ private lateinit var song:TextView
+ private lateinit var info:TextView
+ private lateinit var play:ImageView
+ private lateinit var buffer:ProgressBar
+ private lateinit var bufferLabel:TextView
+ private lateinit var trafficLabel:TextView
+ private lateinit var moon:ImageView
+ private var shownArt=""
+ private var shownPlay=-1
+ private var shownMoon=-1
+ private var stationList:ListView?=null
+ private var listKey=Triple("","",false)
+ private var first=0
+ private var offset=0
+ private val love="M12,21L3,12C-2,5 6,-1 12,6C18,-1 26,5 21,12Z"
+ private fun stopWave(){if(::cover.isInitialized)(cover.drawable as? EqualizerDrawable)?.playing=false}
+ private fun mb(b:Long)="%.1f МБ".format(b/1e6)
+
+ private fun playerState(){
+  if(!::cover.isInitialized)return
+  val s=current()
+  title.text=s?.name?:"Волна"
+  val line=Live.state
+  val state=line.substringBefore("  ·  ")
+  val rate=line.substringAfter("  ·  ","")
+  info.text=if(s==null)"Добавьте станцию" else state+(if(rate.isEmpty())"" else " · $rate")
+  // Станция расходует заметно больше выбранного качества, а экономного адреса нет.
+  val heavy=Live.rate>num("quality",64)*13/10&&!valid(s?.low.orEmpty())
+  info.setTextColor(if(heavy)readable(0xffffa344.toInt(),look.card) else tint)
+  song.text=if(Live.active&&Live.track!=s?.name)Live.track else ""
+  song.visibility=if(song.text.isEmpty())View.GONE else View.VISIBLE
+  val full=bufferSeconds()
+  buffer.max=full;buffer.progress=Live.seconds.toInt().coerceAtMost(full)
+  bufferLabel.text="Запас ${Live.seconds} из $full с"
+  trafficLabel.text=(if(Live.rate>0)"≈%.0f МБ/ч · ".format(traffic(Live.rate,3600)/1e6) else "")+"сегодня "+mb(Traffic.used(this,day()))
+  val active=if(Live.active)1 else 0
+  if(active!=shownPlay){
+   shownPlay=active
+   play.setImageBitmap(symbol(if(active==1)"M5,4H10V20H5Z M14,4H19V20H14Z" else "M6,3L21,12L6,21Z",onAccent(accent),true))
+   play.contentDescription=if(active==1)"Остановить" else "Слушать"
+  }
+  val sleeping=if(Live.sleepAt>0||Live.once>0)1 else 0
+  if(sleeping!=shownMoon){shownMoon=sleeping;moon.setImageBitmap(symbol("M20,14.5A8.5,8.5 0 0 1 9.5,4A8.5,8.5 0 1 0 20,14.5Z",if(sleeping==1)readable(accent,look.bg) else look.muted,sleeping==1))}
+  val mode=str("artMode","auto")
+  val art=TrackArt.current(this)
+  val key=mode+TrackArt.revision+str("artTraffic","embedded")
+  if(key!=shownArt){
+   shownArt=key;stopWave()
+   if(art!=null)cover.setImageBitmap(art) else cover.setImageDrawable(EqualizerDrawable())
+  }
+  (cover.drawable as? EqualizerDrawable)?.playing=animateWave(mode!="static"&&on("eqPlayer",true),Live.active,line,false,resumed&&!settings)
+ }
+ private fun rateInfo(){
+  val s=current()?:return
+  val r=if(Live.rate>0)Live.rate else quality()
+  val goal=quality()
+  val text="Сейчас: ${if(Live.rate>0)"≈${Live.rate} кбит/с" else "нет измерения"}\nЦель: $goal кбит/с\nРасход: ≈%.0f МБ в час".format(traffic(r,3600)/1e6)+
+   (if(valid(s.low))"\n\nЭкономный адрес для станции задан." else "\n\nПриложение не может сжать чужой поток. Чтобы тратить меньше, укажите экономный адрес этой станции, если он есть у вещателя.")
+  AlertDialog.Builder(this).setTitle(s.name).setMessage(text).setPositiveButton("Изменить станцию"){_,_->edit(s)}.setNegativeButton("Закрыть",null).show()
+ }
+ private fun sleepMenu(){
+  val left=if(Live.sleepAt>0)((Live.sleepAt-SystemClock.elapsedRealtime())/60000+1).coerceAtLeast(1) else 0
+  val m=listOf(0,15,30,45,60,90,120)
+  choose(if(left>0)"Таймер сна · осталось $left мин" else "Таймер сна",m.map{if(it==0)"Выключить" else "$it мин"}){
+   Live.once=m[it]
+   if(Live.active)command("sleep") else if(m[it]>0)toast("Таймер начнётся вместе с эфиром")
+   playerState()
+  }
+ }
+
+ private fun home(root:LinearLayout){
+  shownArt="";shownPlay=-1;shownMoon=-1
+  val key=Triple(group,query,fav)
+  if(key!=listKey){first=0;offset=0};listKey=key
+  val conf=resources.configuration
+  val wide=conf.screenWidthDp>=600&&conf.screenHeightDp>=420
+  val small=conf.screenWidthDp<340
+  val left:LinearLayout
+  val right:LinearLayout
+  if(wide){
+   root.orientation=LinearLayout.HORIZONTAL;root.setPadding(dp(20),dp(12),dp(20),dp(16))
+   left=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;background=box(look.card,28);setPadding(dp(22),dp(16),dp(22),dp(16))}
+   right=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+   root.addView(left,LinearLayout.LayoutParams(0,-1,.44f).apply{marginEnd=dp(20)});root.addView(right,LinearLayout.LayoutParams(0,-1,.56f))
+  }else{root.setPadding(dp(16),dp(4),dp(16),dp(8));left=root;right=root}
+
+  // Шапка
+  val top=right.row().apply{
+   label("Волна",26,look.text,true,true).setPadding(dp(4),0,0,0)
+   icon("Добавить",symbol("M12,4V20M4,12H20",look.muted)){add()}
+   moon=icon("Таймер сна",symbol("M20,14.5A8.5,8.5 0 0 1 9.5,4A8.5,8.5 0 1 0 20,14.5Z",look.muted)){sleepMenu()}
+   icon("Настройки",symbol("M4,7H13M17,7H20M4,17H7M11,17H20M17,7a2,2 0 1 1 -4,0a2,2 0 1 1 4,0M11,17a2,2 0 1 1 -4,0a2,2 0 1 1 4,0",look.muted)){open("")}
+  }
+  top.layoutParams.height=dp(52)
+
+  // Карточка станции
+  val card=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+  left.addView(card,LinearLayout.LayoutParams(-1,-2))
+  if(!wide){card.background=box(look.card,24);card.setPadding(dp(16),dp(14),dp(16),dp(14))}
+  val face=LinearLayout(this).apply{orientation=if(wide)LinearLayout.VERTICAL else LinearLayout.HORIZONTAL;gravity=Gravity.CENTER}
+  card.addView(face,LinearLayout.LayoutParams(-1,-2))
+  cover=ImageView(this).apply{background=box(look.card,if(wide)36 else 16);clipToOutline=true}
+  val art=if(wide)minOf(200,conf.screenHeightDp-330).coerceAtLeast(72) else 68
+  face.addView(cover,dp(art),dp(art))
+  val lines=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=if(wide)Gravity.CENTER_HORIZONTAL else Gravity.START}
+  face.addView(lines,if(wide)LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(14)} else LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(14)})
+  title=lines.label("",if(wide)26 else 20,look.text,false,true).one()
+  song=lines.label("",14,look.text).one().apply{setPadding(0,dp(3),0,0)}
+  info=lines.label("",13,tint).one().apply{setPadding(0,dp(4),0,0);setOnClickListener{rateInfo()}}
+  val meters=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(0,dp(12),0,0);setOnClickListener{rateInfo()}}
+  card.addView(meters,LinearLayout.LayoutParams(-1,-2))
+  buffer=bar();meters.addView(buffer,LinearLayout.LayoutParams(-1,dp(5)))
+  meters.row().apply{
+   setPadding(0,dp(6),0,0)
+   bufferLabel=label("",12,look.muted,true).one();trafficLabel=label("",12,look.muted).one()
+  }
+
+  // Кнопки
+  val controls=left.row().apply{gravity=Gravity.CENTER}
+  fun side(desc:String,path:String,cmd:String)=controls.icon(desc,symbol(path,look.text,true),56,16){command(cmd)}.apply{background=pressed(if(look.light||wide)look.raised else look.card,28)}
+  side("Предыдущая станция","M5,4H8V20H5Z M20,4L9,12L20,20Z","prev")
+  play=ImageView(this).apply{background=pressed(accent,50);setOnClickListener{if(stations().isEmpty())add() else command("toggle")}}
+  controls.addView(play)
+  side("Следующая станция","M16,4H19V20H16Z M4,4L15,12L4,20Z","next")
+
+  // Плейлисты
+  val strip=HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false}
+  right.addView(strip,LinearLayout.LayoutParams(-1,dp(44)).apply{bottomMargin=dp(10)})
+  val chips=LinearLayout(this);strip.addView(chips)
+  fun chip(t:String,selected:Boolean,hold:(()->Unit)?=null,action:()->Unit){
+   val v=TextView(this).apply{
+    text=t;textSize=14f;gravity=Gravity.CENTER;setPadding(dp(16),0,dp(16),0)
+    setTextColor(if(selected)onAccent(accent) else look.text);if(selected)setTypeface(null,Typeface.BOLD)
+    background=pressed(if(selected)accent else look.card,20);setOnClickListener{action()}
+    if(hold!=null)setOnLongClickListener{hold();true}
+   }
+   chips.addView(v,LinearLayout.LayoutParams(-2,dp(40)).apply{marginEnd=dp(8)})
+   if(selected)strip.post{strip.scrollTo((v.left-dp(48)).coerceAtLeast(0),0)}
+  }
+  chip("Все",group.isEmpty()&&!fav){group="";fav=false;show()}
+  chip("Избранное",fav){fav=true;group="";show()}
+  stations().map{it.group}.distinct().forEach{g->chip(g,!fav&&group==g,{groupMenu(g)}){group=g;fav=false;show()}}
+
+  // Поиск и список
+  val pane=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;background=box(look.card,22);clipToOutline=true}
+  right.addView(pane,LinearLayout.LayoutParams(-1,0,1f))
+  val search=pane.row()
+  lateinit var input:EditText
+  search.icon("Поиск",symbol("M17,10a7,7 0,1 1,-14 0a7,7 0,1 1,14 0M15,15L21,21",look.muted),48,13){input.requestFocus()}
+  input=EditText(this).apply{
+   hint="Поиск · "+(if(fav)"Избранное" else group.ifBlank{"Все станции"})
+   setHintTextColor(look.muted);setTextColor(look.text);textSize=15f;setSingleLine();background=null;setPadding(0,0,dp(8),0)
+   setText(query);setSelection(query.length);imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+   setOnEditorActionListener{v,_,_->getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(v.windowToken,0);root.requestFocus();true}
+  }
+  search.addView(input,LinearLayout.LayoutParams(0,dp(48),1f))
+  val clear=search.icon("Очистить поиск",symbol("M6,6L18,18M18,6L6,18",look.muted),44,13){input.setText("")}
+  clear.visibility=if(query.isEmpty())View.GONE else View.VISIBLE
+  pane.addView(View(this).apply{setBackgroundColor(look.line)},-1,1)
+  val frame=FrameLayout(this);pane.addView(frame,LinearLayout.LayoutParams(-1,0,1f))
+  val list=ListView(this).apply{divider=ColorDrawable(look.line);dividerHeight=1;selector=ColorDrawable(Color.TRANSPARENT)}
+  frame.addView(list,-1,-1);stationList=list
+  val empty=TextView(this).apply{gravity=Gravity.CENTER;setTextColor(look.muted);textSize=15f;setPadding(dp(24),0,dp(24),0)}
+  frame.addView(empty,-1,-1);list.emptyView=empty
+  val all=stations()
+  var matches=emptyList<Station>()
+  fun filter(){matches=stationMatches(all,group,query,fav){favorite(it)}}
+  filter()
+  empty.text=if(all.isEmpty())"Нажмите +, чтобы открыть M3U или указать адрес станции." else if(fav&&query.isEmpty())"Отметьте станции сердцем, и они появятся здесь." else "Нет подходящих станций"
+  val outline=symbol(love,look.muted);val filled=symbol(love,tint,true)
+  val dots=symbol("M12,5m-1.6,0a1.6,1.6 0 1 0 3.2,0a1.6,1.6 0 1 0 -3.2,0M12,12m-1.6,0a1.6,1.6 0 1 0 3.2,0a1.6,1.6 0 1 0 -3.2,0M12,19m-1.6,0a1.6,1.6 0 1 0 3.2,0a1.6,1.6 0 1 0 -3.2,0",look.muted,true)
+  val adapter=object:BaseAdapter(){
+   override fun getCount()=matches.size
+   override fun getItem(i:Int)=matches[i]
+   override fun getItemId(i:Int)=i.toLong()
+   override fun getView(i:Int,old:View?,parent:ViewGroup):View{
+    val s=matches[i]
+    val row=old as? LinearLayout?:LinearLayout(this@Main).apply{
+     gravity=Gravity.CENTER_VERTICAL;setPadding(dp(16),0,dp(4),0)
+     label("",16,look.text,true).one()
+     icon("Действия",dots,40,11){}
+     icon("Избранное",outline,44,11){}
+    }
+    val now=s.url==current()?.url
+    row.setBackgroundColor(if(now)look.selected else Color.TRANSPARENT)
+    (row.getChildAt(0) as TextView).apply{
+     text=s.name;minHeight=dp(52);gravity=Gravity.CENTER_VERTICAL
+     setTextColor(if(now)readable(accent,look.selected) else look.text);setTypeface(null,if(now)Typeface.BOLD else Typeface.NORMAL)
+     setOnClickListener{command("select",s.url,if(fav)FAVORITES else group);handler.postDelayed({if(!settings){(list.adapter as? BaseAdapter)?.notifyDataSetChanged();playerState()}},150)}
+     setOnLongClickListener{v->v.startDragAndDrop(ClipData.newPlainText("station",s.name),View.DragShadowBuilder(v),s,0)}
+    }
+    row.setOnDragListener{_,e->
+     val src=e.localState as? Station
+     if(e.action==DragEvent.ACTION_DROP&&src!=null&&src!=s&&src in all){
+      val a=all.toMutableList();a.remove(src);a.add(all.indexOf(s).coerceAtMost(a.size),src);save(a);handler.post{show(true)}
+     }
+     src!=null
+    }
+    row.getChildAt(1).setOnClickListener{stationMenu(s)}
+    (row.getChildAt(2) as ImageView).apply{
+     setImageBitmap(if(favorite(s))filled else outline)
+     contentDescription=if(favorite(s))"Убрать из избранного" else "В избранное"
+     setOnClickListener{mark(s);filter();notifyDataSetChanged()}
+    }
+    return row
+   }
+  }
+  list.adapter=adapter
+  if(matches.isNotEmpty())list.setSelectionFromTop(first.coerceAtMost(matches.lastIndex),offset)
+  input.addTextChangedListener(object:android.text.TextWatcher{
+   override fun beforeTextChanged(s:CharSequence?,a:Int,b:Int,c:Int){}
+   override fun afterTextChanged(s:android.text.Editable?){}
+   override fun onTextChanged(s:CharSequence?,a:Int,b:Int,c:Int){
+    query=s.toString();listKey=Triple(group,query,fav);clear.visibility=if(query.isEmpty())View.GONE else View.VISIBLE
+    filter();adapter.notifyDataSetChanged();list.setSelection(0)
+   }
+  })
+
+  // Подгонка под высоту: клавиатура, разделённый экран, узкий внешний экран Fold.
+  fun fit(height:Int){
+   val compact=height<dp(560)
+   val tiny=height<dp(360)
+   fun shown(v:View,b:Boolean){v.visibility=if(b)View.VISIBLE else View.GONE}
+   val big=if(compact)56 else 78
+   play.layoutParams=LinearLayout.LayoutParams(dp(big),dp(big)).apply{val m=dp(if(small)16 else 28);leftMargin=m;rightMargin=m}
+   val pad=dp(big/4);play.setPadding(pad,pad,pad,pad)
+   controls.setPadding(0,dp(if(compact)6 else 14),0,dp(if(compact)6 else 14))
+   if(!wide){
+    shown(top,!tiny);shown(strip,!tiny);shown(card,height>=dp(270));shown(meters,!compact)
+    val a=if(compact)44 else 68
+    cover.layoutParams=cover.layoutParams.apply{width=dp(a);this.height=dp(a)}
+   }
+  }
+  fit(dp(conf.screenHeightDp))
+  root.addOnLayoutChangeListener{_,_,t,_,b,_,ot,_,ob->if(b-t!=ob-ot)root.post{fit(b-t)}}
+  playerState()
+ }
+ private fun bar()=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{
+  val r=dp(3).toFloat()
+  fun strip(c:Int)=GradientDrawable().apply{setColor(c);cornerRadius=r}
+  progressDrawable=android.graphics.drawable.LayerDrawable(arrayOf(strip(look.muted and 0xffffff or 0x44000000),
+   android.graphics.drawable.ClipDrawable(strip(tint),Gravity.START,android.graphics.drawable.ClipDrawable.HORIZONTAL))).apply{setId(0,android.R.id.background);setId(1,android.R.id.progress)}
+ }
+
+ // ---------- Станции и плейлисты ----------
+ private fun mark(s:Station){p.edit().putBoolean("fav"+s.url,!favorite(s)).apply();Widget.refresh(this)}
+ private fun stationMenu(s:Station){
+  choose(s.name,listOf("Изменить","Переместить в начало","Удалить")){i->when(i){
+   0->edit(s)
+   1->{save(listOf(s)+(stations()-s));show(true)}
+   else->confirm("Удалить станцию?",s.name,"Удалить"){
+    if(Live.active&&current()==s)command("stop")
+    val rest=stations()-s
+    if(rest.none{it.url==s.url})p.edit().remove("fav"+s.url).apply()
+    save(rest);update()
+   }
+  }}
+ }
+ private fun groupMenu(g:String){
+  choose(g,listOf("Переименовать","Удалить плейлист")){i->
+   if(i==0)fields("Плейлист",listOf("Название" to g)){v->
+    val n=v[0]
+    if(n.isNotEmpty()&&n!=g){
+     save(stations().map{if(it.group==g)it.copy(group=n) else it}.distinctBy{it.group to it.url})
+     if(group==g)group=n
+     if(str("scope")==g)p.edit().putString("scope",n).apply()
+     update()
+    }
+   }else{
+    val gone=stations().filter{it.group==g}
+    confirm("Удалить плейлист?","$g: станций — ${gone.size}. Адреса будут удалены из приложения.","Удалить"){
+     if(Live.active&&current()?.group==g)command("stop")
+     val rest=stations()-gone.toSet()
+     val e=p.edit();gone.filter{s->rest.none{it.url==s.url}}.forEach{e.remove("fav"+it.url)}
+     if(str("scope")==g)e.putString("scope","")
+     e.apply();save(rest);if(group==g)group="";update()
+    }
+   }
+  }
+ }
+ private fun edit(s:Station=Station("","",group.ifEmpty{"Мои станции"})){
+  fields("Станция",listOf("Название" to s.name,"Адрес потока" to s.url,"Плейлист" to s.group,"Экономный поток (низкий битрейт)" to s.low,"Резервный поток" to s.backup)){v->
+   val urls=listOf(v[1],v[3],v[4]).map{if(it.isEmpty())"" else fixUrl(it).ifEmpty{"!"}}
+   if(urls[0].isEmpty()||"!" in urls)toast("Проверьте адреса: нужны HTTP или HTTPS")
+   else{
+    val a=Station(v[0].ifEmpty{hostOf(urls[0])},urls[0],v[2].ifEmpty{"Мои станции"},urls[1],urls[2],s.logo)
+    val l=stations().toMutableList();val i=l.indexOf(s);if(i<0)l.add(a) else l[i]=a
+    if(i>=0&&a.url!=s.url){
+     val e=p.edit()
+     if(favorite(s))e.putBoolean("fav"+a.url,true)
+     if(str("url")==s.url)e.putString("url",a.url)
+     e.apply()
+    }
+    save(l.distinctBy{it.group to it.url});update()
+   }
+  }
+ }
+ private fun add(){choose("Добавить",listOf("Станцию вручную","Файл M3U / M3U8","Плейлист по ссылке")){when(it){
+  0->edit()
+  1->pick(1)
+  else->fields("Плейлист по ссылке",listOf("Ссылка" to "","Название" to "Радио")){v->
+   val u=fixUrl(v[0])
+   if(u.isNotEmpty())load(v[1],u){download(u)} else toast("Неверная ссылка")
+  }
+ }}}
+ private fun pick(code:Int){
+  @Suppress("DEPRECATION")
+  startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),code)
+ }
+ private fun create(code:Int,type:String,name:String){
+  @Suppress("DEPRECATION")
+  startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE,name),code)
+ }
+ /** Сам проходит переадресации: стандартный клиент не переходит с http на https. */
+ private fun download(from:String):InputStream{
+  check(online()){"Нет сети или разрешён только Wi-Fi"}
+  check(!limit()){"Достигнут лимит трафика"}
+  var u=from
+  repeat(6){
+   val c=URL(u).openConnection() as HttpURLConnection
+   c.connectTimeout=15000;c.readTimeout=20000;c.instanceFollowRedirects=false
+   when(c.responseCode){
+    in 200..299->return c.inputStream
+    301,302,303,307,308->{
+     val next=c.getHeaderField("Location").orEmpty();c.disconnect()
+     u=fixUrl(URL(URL(u),next).toString());check(u.isNotEmpty()){"Неверная переадресация"}
+    }
+    else->{val code=c.responseCode;c.disconnect();error("Сервер ответил кодом $code")}
+   }
+  }
+  error("Слишком много переадресаций")
+ }
+ private fun read(stream:InputStream,network:Boolean):ByteArray=stream.use{
+  val out=java.io.ByteArrayOutputStream();val b=ByteArray(8192)
+  while(true){
+   val n=it.read(b);if(n<0)break
+   if(network)count(n.toLong())
+   check(out.size()+n<=4194304){"Файл больше 4 МБ"};out.write(b,0,n)
+  }
+  out.toByteArray()
+ }
+ private fun load(g:String,base:String="",stream:()->InputStream){
+  val name=g.ifBlank{"Радио"}
+  thread{
+   try{
+    val bytes=read(stream(),base!="")
+    val raw=String(bytes).let{if('\uFFFD' in it)String(bytes,charset("windows-1251")) else it}
+    val r=parse(raw,name,base);check(r.stations.isNotEmpty()){"В файле нет станций с адресами HTTP или HTTPS"}
+    runOnUiThread{if(!isFinishing&&!isDestroyed){
+     val groups=r.stations.map{it.group}.distinct()
+     if(groups.size>1)choose("Плейлистов в файле: ${groups.size}",listOf("Сохранить разделение","Всё в один — $name")){
+      accept(if(it==0)r.stations else r.stations.map{s->s.copy(group=name)}.distinctBy{s->s.url},r.skipped)
+     }else accept(r.stations,r.skipped)
+    }}
+   }catch(e:Exception){runOnUiThread{toast("Список не открыт. "+((e as? IllegalStateException)?.message?:"Проверьте сеть и формат M3U"))}}
+  }
+ }
+ private fun accept(l:List<Station>,skipped:Int){
+  save((stations()+l).distinctBy{it.group to it.url})
+  group="";query="";fav=false;update()
+  toast("Добавлено станций: ${l.size}"+(if(skipped>0)". Пропущено неподходящих адресов: $skipped" else ""))
+ }
+ @Deprecated("Deprecated in Java")
+ override fun onActivityResult(req:Int,result:Int,data:Intent?){
+  @Suppress("DEPRECATION") super.onActivityResult(req,result,data)
+  if(result!=RESULT_OK)return
+  val uri=data?.data?:return
+  // «wt» обрезает прежний файл: иначе после короткого списка остаётся хвост старого.
+  fun write(text:String)=runCatching{contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter().use{it.write(text)}}
+   .onSuccess{toast("Сохранено")}.onFailure{toast("Не удалось записать файл")}
+  when(req){
+   1->fields("Импорт M3U",listOf("Название плейлиста" to "Плейлист ${stations().map{it.group}.distinct().size+1}")){v->load(v[0]){contentResolver.openInputStream(uri)!!}}
+   2->write(exportList(stations().filter{group==""||it.group==group}))
+   3->write(backup())
+   4->confirm("Восстановить копию?","Станции, избранное и настройки в приложении будут заменены данными из файла.","Восстановить"){
+    runCatching{restore(String(read(contentResolver.openInputStream(uri)!!,false)))}
+     .onSuccess{if(Live.active)command("stop");group="";query="";fav=false;update();toast("Восстановлено станций: $it")}
+     .onFailure{toast("Это не резервная копия «Волны» или файл повреждён")}
+   }
+  }
+ }
+
+ // ---------- Настройки: общие элементы ----------
+ private val titles=mapOf("" to "Настройки","stations" to "Станции","net" to "Сеть и звук","widgets" to "Виджеты","notify" to "Уведомления","art" to "Обложки и анимация","look" to "Оформление")
+ private fun panel(color:Int=look.card)=LinearLayout(this).apply{
+  orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(4),dp(18),dp(4));background=box(color,num("curve",22).coerceIn(0,32));clipToOutline=true
+  col.addView(this,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})
+ }
+ private fun head(t:String){col.label(t,14,look.muted).setPadding(dp(8),dp(4),0,dp(8))}
+ private fun hint(t:String){col.label(t,13,look.muted).setPadding(dp(8),0,dp(8),dp(12))}
+ private fun LinearLayout.line(t:String,sub:String="",action:(()->Unit)?=null):LinearLayout{
+  if(childCount>0)addView(View(this@Main).apply{setBackgroundColor(look.line)},-1,1)
+  val r=row();r.minimumHeight=dp(56)
+  val l=LinearLayout(this@Main).apply{orientation=LinearLayout.VERTICAL;setPadding(0,dp(9),dp(8),dp(9))}
+  r.addView(l,LinearLayout.LayoutParams(0,-2,1f))
+  l.label(t,16)
+  if(sub!="")l.label(sub,13,look.muted).setPadding(0,dp(2),0,0)
+  if(action!=null){
+   r.addView(ImageView(this@Main).apply{setImageBitmap(symbol("M9,5L16,12L9,19",look.muted))},dp(20),dp(20))
+   r.setOnClickListener{action()}
+  }
+  return r
+ }
+ private fun LinearLayout.toggle(t:String,k:String,d:Boolean=false,sub:String="",changed:(Boolean)->Unit={}){
+  val r=line(t,sub)
+  val sw=Switch(this@Main).apply{
+   isChecked=on(k,d);contentDescription=t
+   thumbTintList=ColorStateList.valueOf(Color.WHITE)
+   trackTintList=ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked),intArrayOf()),intArrayOf(accent,look.muted))
+   trackTintMode=PorterDuff.Mode.SRC_IN
+   setOnCheckedChangeListener{_,b->p.edit().putBoolean(k,b).apply();changed(b);handler.post{update()}}
+  }
+  r.addView(sw);r.setOnClickListener{sw.toggle()}
+ }
+ private fun LinearLayout.number(t:String,k:String,d:Int,unit:String,range:IntRange,note:String="",changed:()->Unit={}){
+  val value=num(k,d)
+  line(t,(if(value==0)"Выключен" else "$value $unit")+note){fields(t,listOf("От ${range.first} до ${range.last} $unit" to value.toString())){v->
+   val x=v[0].toIntOrNull()
+   if(x!=null&&x in range){p.edit().putInt(k,x).apply();changed();update()} else toast("Значение вне диапазона")
+  }}
+ }
+ private fun LinearLayout.slider(t:String,k:String,now:Int,lo:Int,hi:Int,unit:String){
+  val r=line(t)
+  val v=r.label("$now$unit",13,look.muted)
+  r.addView(SeekBar(this@Main).apply{
+   min=lo;max=hi;progress=now;contentDescription=t
+   progressTintList=ColorStateList.valueOf(tint);thumbTintList=progressTintList
+   setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+    override fun onStartTrackingTouch(b:SeekBar){}
+    override fun onProgressChanged(b:SeekBar,x:Int,u:Boolean){v.text="$x$unit"}
+    override fun onStopTrackingTouch(b:SeekBar){p.edit().putInt(k,b.progress).apply();update()}
+   })
+  },dp(140),dp(44))
+ }
+ private fun LinearLayout.colors(t:String,k:String,chosen:Int,choices:List<Int>){
+  line(t)
+  val strip=HorizontalScrollView(this@Main).apply{isHorizontalScrollBarEnabled=false}
+  val r=LinearLayout(this@Main).apply{setPadding(0,0,0,dp(10))};strip.addView(r);addView(strip,-1,-2)
+  choices.forEach{raw->
+   val c=if(k.startsWith("ink"))raw else accent(raw)
+   r.addView(TextView(this@Main).apply{
+    gravity=Gravity.CENTER;textSize=16f;setTextColor(onAccent(c));background=box(c,22).apply{setStroke(dp(1),look.muted and 0xffffff or 0x55000000)}
+    text=if(raw==chosen)"✓" else if(raw==SYSTEM_ACCENT)"A" else ""
+    contentDescription=(if(raw==SYSTEM_ACCENT)"Цвет обоев" else "Цвет "+"#%06X".format(c and 0xffffff))+(if(raw==chosen)", выбран" else "")
+    setOnClickListener{p.edit().putInt(k,raw).apply();update()}
+   },LinearLayout.LayoutParams(dp(44),dp(44)).apply{marginEnd=dp(10)})
+  }
+ }
+ private val accents get()=listOf(0xff3987ff.toInt(),0xff42caff.toInt(),0xff946aff.toInt(),0xffff648b.toInt(),0xffe5383b.toInt(),0xffffa344.toInt())+(if(Build.VERSION.SDK_INT>=31)listOf(SYSTEM_ACCENT) else emptyList())
+ private fun known(raw:Int)=if(raw==0)0xff3987ff.toInt() else if(raw==0xff398eff.toInt())0xff3987ff.toInt() else raw
+ private fun LinearLayout.looks(selected:String,extra:List<Pair<String,String>>,pickLook:(String)->Unit){
+  (LOOKS.map{it.id to it.title}+extra).forEach{(id,t)->
+   val shown=if(id=="app")appLook() else look(id)
+   val r=line(t)
+   val swatch=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(shown.top,shown.bottom)).apply{cornerRadius=dp(12).toFloat();setStroke(dp(1),look.muted and 0xffffff or 0x66000000)}
+   r.addView(TextView(this@Main).apply{
+    background=swatch;gravity=Gravity.CENTER;textSize=16f;setTextColor(shown.text);text=if(id==selected)"✓" else ""
+    contentDescription=if(id==selected)"Выбрана" else null
+   },dp(64),dp(38))
+   r.setOnClickListener{pickLook(id)}
+  }
+ }
+
+ // ---------- Настройки: страницы ----------
+ private fun mainPage(){
+  panel(if(on("sat"))look.selected else look.card).apply{
+   toggle("Спутниковый интернет","sat",false,if(on("sat"))"${quality()} кбит/с · буфер ${bufferSeconds()} с · без загрузки картинок" else "До 64 кбит/с, запас 60 с, без загрузки картинок"){b->satellite(b)}
+  }
+  val used=Traffic.used(this,month());val cap=monthLimit()
+  val rate=if(Live.rate>0)Live.rate else quality()
+  panel().apply{
+   setPadding(dp(18),dp(14),dp(18),dp(14));setOnClickListener{open("net")}
+   row().apply{label("Трафик за месяц",16,look.text,true);label(if(cap>0)"%.0f из %d МБ".format(used/1e6,num("limit")) else mb(used),15)}
+   if(cap>0)addView(bar().apply{max=1000;progress=(used*1000/cap).toInt().coerceAtMost(1000)},LinearLayout.LayoutParams(-1,dp(6)).apply{topMargin=dp(10)})
+   label("Сегодня ${mb(Traffic.used(this@Main,day()))}. "+(if(cap>0)"Остатка хватит примерно на %.0f ч при %d кбит/с".format(hoursLeft(used,cap,rate),rate) else "При $rate кбит/с уходит ≈%.0f МБ в час".format(traffic(rate,3600)/1e6)),13,look.muted).setPadding(0,dp(8),0,0)
+  }
+  panel().apply{
+   line("Станции","Импорт, плейлисты, резервная копия"){open("stations")}
+   line("Сеть и звук","Качество, буфер, лимиты, таймер"){open("net")}
+   line("Виджеты","Темы, цвета, содержимое"){open("widgets")}
+   line("Уведомления",if(allowed())"Карточка разрешена" else "Нет доступа, нажмите для настройки"){open("notify")}
+   line("Обложки и анимация",policyNames[policies.indexOf(str("artTraffic","embedded")).coerceAtLeast(0)]){open("art")}
+   line("Оформление",if(str("theme","graphite")=="auto")"Авто, как в системе" else look.title){open("look")}
+  }
+  hint("Волна $version")
+ }
+ private fun satellite(b:Boolean){
+  val e=p.edit()
+  if(b)e.putInt("beforeQuality",num("quality",64)).putInt("beforeBuffer",num("buffer",30)).putBoolean("beforeReserve",on("reserve"))
+   .putInt("quality",minOf(64,num("quality",64))).putInt("buffer",60).putBoolean("reserve",true).putBoolean("auto",true)
+  else if(p.contains("beforeQuality"))e.putInt("quality",num("beforeQuality",64)).putInt("buffer",num("beforeBuffer",30)).putBoolean("reserve",on("beforeReserve"))
+  e.apply()
+ }
+ private fun stationsPage(){
+  panel().apply{
+   line("Добавить","Станция, файл M3U или ссылка"){add()}
+   line("Экспорт в M3U",group.ifEmpty{"Все станции"}){create(2,"audio/x-mpegurl","Volna.m3u")}
+   line("Сортировка","По названию"){choose("Порядок",listOf("А → Я","Я → А")){val l=stations().sortedBy{it.name.lowercase()};save(if(it==0)l else l.reversed());update()}}
+  }
+  head("Плейлисты")
+  val all=stations()
+  if(all.isEmpty())hint("Пока нет ни одного")
+  else panel().apply{all.groupingBy{it.group}.eachCount().forEach{(g,n)->line(g,"Станций: $n"){groupMenu(g)}}}
+  head("Резервная копия")
+  panel().apply{
+   line("Сохранить","Станции, избранное и настройки"){create(3,"application/json","Volna-backup.json")}
+   line("Восстановить","Заменит текущие данные"){pick(4)}
+  }
+  hint("Копия содержит адреса потоков, в том числе личные токены доступа, если они есть в ссылках.")
+ }
+ private fun netPage(){
+  head("Экономия")
+  panel().apply{
+   val rates=if(on("sat"))listOf(32,64) else listOf(32,64,128,256)
+   val real=quality()
+   line("Качество вещания","${num("quality",64)} кбит/с"+(if(real<num("quality",64))" · сейчас $real для экономии" else "")){choose("Целевой битрейт",rates.map{"$it кбит/с  ·  ≈%.0f МБ/ч".format(traffic(it,3600)/1e6)}){p.edit().putInt("quality",rates[it]).apply();update()}}
+   toggle("Только Wi-Fi","wifi",false,"Останавливать радио без Wi-Fi")
+   number("Лимит на месяц","limit",0,"МБ",0..1000000)
+   number("Лимит на день","limitDay",0,"МБ",0..100000)
+   toggle("Экономить у границы лимита","saver",true,"После 80 % лимита выбирать самый экономный поток")
+   if(monthLimit()+dayLimit()>0)line("Израсходовано","Сегодня ${mb(Traffic.used(this@Main,day()))}, за месяц ${mb(Traffic.used(this@Main,month()))}")
+  }
+  hint("Качество меняет расход, только если у станции есть экономный адрес или HLS с несколькими вариантами. Счёт приблизительный и не заменяет учёт оператора.")
+  head("Воспроизведение")
+  panel().apply{
+   toggle("Автоподключение","auto",true,"Восстанавливать эфир после обрыва")
+   number("Буфер","buffer",30,"с",5..300,if(Live.active)" · применится после остановки" else "")
+   toggle("Накопить запас до старта","reserve",false,"Эфир начнётся позже, но реже прервётся")
+   number("Таймер сна при каждом запуске","timer",0,"мин",0..720){Live.once=-1;if(Live.active)command("sleep")}
+  }
+ }
+ private val policies=listOf("embedded","network","off")
+ private val policyNames=listOf("Экономия: только из потока","Загружать по ссылке из потока","Обложки отключены")
+ private fun artPage(){
+  panel().apply{
+   val modes=listOf("auto","wave","static")
+   val names=listOf("Обложка или эквалайзер","Всегда эквалайзер","Статичная иконка")
+   line("Изображение",names[modes.indexOf(str("artMode","auto")).coerceAtLeast(0)]){choose("Изображение",names){p.edit().putString("artMode",modes[it]).apply();update()}}
+   val policy=str("artTraffic","embedded")
+   line("Загрузка обложек",policyNames[policies.indexOf(policy).coerceAtLeast(0)]+(if(policy=="network"&&on("sat"))" · отключено спутниковым режимом" else "")){choose("Загрузка обложек",policyNames){p.edit().putString("artTraffic",policies[it]).apply();update()}}
+  }
+  panel().apply{
+   toggle("Анимация в плеере","eqPlayer",true,"Только в эфире")
+   toggle("Анимация в виджете","eqHome",true,"Рядом с названием станции")
+  }
+ }
+ private fun lookPage(){
+  head("Тема программы")
+  panel().apply{looks(str("theme","graphite"),listOf("auto" to "Авто: днём иней, ночью графит")){p.edit().putString("theme",it).apply();update()}}
+  panel().apply{
+   colors("Акцент","accent",known(num("accent")),accents)
+   slider("Скругление карточек","curve",num("curve",22).coerceIn(0,32),0,32," dp")
+   val sizes=listOf("Малый","Средний","Крупный")
+   line("Размер текста",sizes[(num("scale")/2+1).coerceIn(0,2)]){choose("Размер текста",sizes){p.edit().putInt("scale",(it-1)*2).apply();update()}}
+  }
+  hint("Буква A берёт акцент из цвета обоев телефона (Android 12 и новее).")
+ }
+
+ // ---------- Виджеты и уведомления ----------
+ private val widgetKeys=listOf("ink","accent","opacity","radius","font","station","rate","clock","progress","details","wtheme")
+ private fun widgetPage(){
+  notice=false
+  val ids=Widget.ids(this).sorted()
+  if(ids.size==1)wid=ids.first().toString() else if(wid !in ids.map{it.toString()})wid=""
+  if(ids.isEmpty())hint("Виджет ещё не добавлен на рабочий стол. Настройки применятся, когда вы его добавите.")
+  if(ids.size>1)panel().apply{
+   val manager=android.appwidget.AppWidgetManager.getInstance(this@Main)
+   val names=listOf("Общие настройки")+ids.mapIndexed{i,id->
+    val o=manager.getAppWidgetOptions(id)
+    "Виджет ${i+1} · ${o.getInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)} × ${o.getInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)} dp"
+   }
+   val keys=listOf("")+ids.map{it.toString()}
+   line("Настроить",names[keys.indexOf(wid).coerceAtLeast(0)]){choose("Виджет",names){wid=keys[it];update()}}
+   fun reset(which:List<String>){val e=p.edit();which.forEach{id->widgetKeys.forEach{e.remove(it+id)}};e.apply();update()}
+   if(wid.isEmpty())line("Применить ко всем виджетам","Сбросить индивидуальные значения"){reset(ids.map{it.toString()})}
+   else line("Сбросить этот виджет","Использовать общие значения"){reset(listOf(wid))}
+  }
+  design(wid)
+ }
+ private fun notifyPage(){
+  notice=true
+  val nm=channels()
+  panel().apply{
+   toggle("Дополнительная карточка","extra",true,"Отдельно от плеера Android"){if(it&&!allowed())permission()}
+   line("Разрешение",if(allowed())"Карточка разрешена" else "Нет доступа, нажмите для настройки"){if(nm.areNotificationsEnabled())sys("panel") else permission()}
+   line("Проверить карточку","Показать на 20 секунд без запуска потока"){
+    if(!allowed()){if(!nm.areNotificationsEnabled())permission() else sys("panel")}
+    else{
+     nm.notify(783,Notification.Builder(this@Main,"panel").setSmallIcon(R.drawable.status_wave).setShowWhen(false).setTimeoutAfter(20000)
+      .setStyle(Notification.DecoratedCustomViewStyle()).setContentTitle("Проверка уведомлений").setContentIntent(Widget.open(this@Main))
+      .setCustomContentView(Widget.card(this@Main,"N",275,46)).setCustomBigContentView(Widget.card(this@Main,"N",295,102)).build())
+     toast("Откройте шторку и разверните карточку")
+    }
+   }
+   line("Системный медиаплеер",if(nm.getNotificationChannel("radio").importance==0)"Канал отключён" else "Настройки канала Android"){sys("radio")}
+  }
+  design("N")
+ }
+ private fun design(k:String){
+  val st=style(k)
+  head("Предпросмотр")
+  val width=(resources.configuration.screenWidthDp-32).coerceIn(220,450)
+  val preview=Widget.card(this,k,if(k=="N")295 else width,100,true).apply(this,col)
+  fun disable(v:View){v.setOnClickListener(null);v.isClickable=false;if(v is ViewGroup)for(i in 0 until v.childCount)disable(v.getChildAt(i))}
+  disable(preview)
+  col.addView(preview,LinearLayout.LayoutParams(-1,dp(104)).apply{bottomMargin=dp(14)})
+  head("Тема")
+  panel().apply{
+   looks(themeId(k),listOf("auto" to "Авто: днём иней, ночью графит","app" to "Как в программе")){id->
+    // Новая тема задаёт свои цвет текста и прозрачность.
+    p.edit().putString("wtheme$k",id).remove("ink$k").remove("opacity$k").apply();update()
+   }
+  }
+  panel().apply{
+   val chosen=if(p.contains("accent$k"))num("accent$k") else if(k=="N")0 else num("accent")
+   colors("Акцент","accent$k",known(chosen),accents)
+   colors("Цвет текста","ink$k",st.ink,listOf(Color.WHITE,0xff14161a.toInt(),0xff9fc9ff.toInt(),0xffd1b3ff.toInt(),0xffffdfbb.toInt()))
+   slider("Непрозрачность","opacity$k",st.opacity,0,100,"%")
+   slider("Скругление","radius$k",st.radius,0,40," dp")
+   slider("Размер текста","font$k",st.font,11,22," sp")
+  }
+  head("Что показывать")
+  panel().apply{
+   listOf("station" to "Название станции","rate" to "Битрейт","clock" to "Время в эфире","progress" to "Полоса буфера","details" to "Текущая композиция").forEach{(key,t)->toggle(t,key+k,k=="N"||on(key,true))}
+  }
+  hint(if(k=="N")"Вид системного плеера определяет Android. Разверните карточку, чтобы увидеть все поля." else "Обои просвечивают, но не размываются: Android не даёт этого сторонним виджетам. Растяните виджет, чтобы увидеть больше сведений.")
+ }
+ private fun permission(){
+  if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0&&(!on("asked")||shouldShowRequestPermissionRationale("android.permission.POST_NOTIFICATIONS"))){
+   p.edit().putBoolean("asked",true).apply()
+   requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"),71)
+  }else sys("")
+ }
+ private fun sys(channel:String){
+  val i=Intent(if(channel=="")"android.settings.APP_NOTIFICATION_SETTINGS" else "android.settings.CHANNEL_NOTIFICATION_SETTINGS")
+   .putExtra("android.provider.extra.APP_PACKAGE",packageName).putExtra("android.provider.extra.CHANNEL_ID",channel)
+  runCatching{startActivity(i)}.onFailure{startActivity(Intent("android.settings.APPLICATION_DETAILS_SETTINGS",Uri.parse("package:$packageName")))}
+ }
+ override fun onRequestPermissionsResult(code:Int,a:Array<out String>,v:IntArray){super.onRequestPermissionsResult(code,a,v);update()}
+}
