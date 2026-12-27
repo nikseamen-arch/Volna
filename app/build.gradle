@@ -2,13 +2,15 @@ plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 android {
  namespace 'ru.volna.radio'
  compileSdk 34
- defaultConfig { applicationId 'ru.volna.radio.plus'; minSdk 29; targetSdk 34; versionCode 8; versionName '1.4.0' }
+ defaultConfig { applicationId 'ru.volna.radio.plus'; minSdk 29; targetSdk 34; versionCode 10; versionName '1.4.2' }
  buildTypes { release { minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro' } }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget='17' }
+ lint { textReport true; disable 'UnsafeOptInUsageError' }
 }
 dependencies {
  testImplementation 'junit:junit:4.13.2'
+ testImplementation 'org.json:json:20240303'
  implementation 'androidx.core:core:1.9.0'
  implementation('com.google.guava:guava:33.0.0-android'){ exclude group: 'org.checkerframework', module: 'checker-qual'; exclude group: 'com.google.errorprone', module: 'error_prone_annotations' }
  ['decoder','exoplayer','exoplayer-hls','session'].each { implementation "androidx.media3:media3-$it:1.4.1" }

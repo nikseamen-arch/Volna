@@ -1,21 +1,18 @@
 name: Сборка APK
 on:
   push:
-    branches: [main]
+    branches: [main, 'fix/**']
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  apk:
+  # Тесты и сборка выполняются без ключа подписи и без права записи.
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -27,33 +24,84 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
           test -x "$ANDROID_HOME/build-tools/34.0.0/apksigner"
-      - name: Тесты и компиляция
-        run: bash ./gradlew --no-daemon testReleaseUnitTest assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease -x lintVitalReportRelease
+      - name: Тесты
+        run: bash ./gradlew --no-daemon testReleaseUnitTest
+      - name: Компиляция
+        run: bash ./gradlew --no-daemon assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease -x lintVitalReportRelease
       - name: Lint (не останавливает сборку)
         continue-on-error: true
         run: bash ./gradlew --no-daemon lintRelease
-      - name: Подпись
-        if: env.KEYSTORE_BASE64 != '' && env.KEYSTORE_PASSWORD != ''
+      - name: Отчёты
+        if: always()
         run: |
+          cat app/build/reports/lint-results-release.txt || true
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as E
+          for f in sorted(glob.glob('app/build/test-results/testReleaseUnitTest/*.xml')):
+              r=E.parse(f).getroot();print(r.get('name'),'тестов',r.get('tests'),'ошибок',int(r.get('failures'))+int(r.get('errors')),'пропущено',r.get('skipped'))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+  # Ключ виден только шагу подписи. Gradle здесь не запускается.
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned
+          path: unsigned
+      - name: Build Tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" > /dev/null || true
+          test -x "$ANDROID_HOME/build-tools/34.0.0/apksigner"
+      - name: Подпись
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [[ -z "$KEYSTORE_BASE64" || -z "$KEYSTORE_PASSWORD" ]]; then
+            echo "::error::Код собран, но APK не подписан. Добавьте секреты KEYSTORE_BASE64 и KEYSTORE_PASSWORD."; exit 1
+          fi
           umask 077
+          trap 'rm -rf signing' EXIT
           mkdir -p signing
           printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > signing/volna-release.p12
           printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n' > signing/volna-signing-password.txt
-          SKIP_LINT=1 bash build-release.sh
-          rm -rf signing
-      - name: Нет ключа подписи
-        if: env.KEYSTORE_BASE64 == '' || env.KEYSTORE_PASSWORD == ''
-        run: echo "::error::Код собран, но APK не подписан. Добавьте секреты KEYSTORE_BASE64 и KEYSTORE_PASSWORD." && exit 1
+          UNSIGNED_APK=unsigned/app-release-unsigned.apk bash build-release.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Volna-APK
           path: dist/*.apk
+          if-no-files-found: error
           retention-days: 14
+  # Публикация только из main. APK уже выпущенной версии не заменяется.
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Volna-APK
+          path: dist
       - name: Выпуск
         run: |
           version=$(sed -n "s/.*versionName '\([^']*\)'.*/\1/p" app/build.gradle)
           if gh release view "v$version" > /dev/null 2>&1; then
-            gh release upload "v$version" "dist/Volna-$version.apk" --clobber
+            echo "::warning::Версия $version уже выпущена, её APK не изменён. Для нового выпуска увеличьте versionCode и versionName."
           else
             gh release create "v$version" "dist/Volna-$version.apk" --title "Волна $version" --notes-file CHANGELOG.md --target "$GITHUB_SHA"
           fi

@@ -16,6 +16,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
 
+private const val MAX_LIST=4*1024*1024
 class Main:Activity(){
  // Состояние экрана. Переживает разворот Fold и пересоздание окна.
  private var settings=false
@@ -37,6 +38,8 @@ class Main:Activity(){
 
  // ---------- Жизненный цикл ----------
  override fun onCreate(b:Bundle?){
+  glassy=appLook().glass!=null
+  if(glassy)setTheme(R.style.Glass)
   super.onCreate(b);channels()
   if(!on("asked")&&Build.VERSION.SDK_INT>=33)permission()
   b?.let{
@@ -51,7 +54,7 @@ class Main:Activity(){
   b.putString("query",query);b.putBoolean("fav",fav);b.putString("wid",wid);b.putBoolean("notice",notice)
  }
  override fun onConfigurationChanged(c:Configuration){super.onConfigurationChanged(c);show(true)}
- override fun onResume(){super.onResume();resumed=true;handler.removeCallbacks(refresh);handler.post(refresh);if(settings)update()}
+ override fun onResume(){super.onResume();resumed=true;handler.removeCallbacks(refresh);handler.post(refresh);if(settings)update() else if(look.glass!=null&&veil!=veilColor())show(true)}
  override fun onPause(){resumed=false;stopWave();handler.removeCallbacks(refresh);super.onPause()}
  @Deprecated("Deprecated in Java")
  override fun onBackPressed(){
@@ -66,7 +69,17 @@ class Main:Activity(){
 
  // ---------- Элементы ----------
  private fun dp(n:Int)=(n*resources.displayMetrics.density+.5f).toInt()
- private fun box(color:Int,r:Int)=GradientDrawable().apply{setColor(color);cornerRadius=dp(r).toFloat()}
+ private fun box(color:Int,r:Int)=GradientDrawable().apply{
+  val g=look.glass
+  if(g!=null&&(color==look.card||color==look.raised)){
+   // Стекло: светлее сверху, с тонкой кромкой.
+   val fill=faded(look.bottom,g.opacity)
+   orientation=GradientDrawable.Orientation.TOP_BOTTOM
+   setColors(intArrayOf(faded(look.top,g.opacity),fill,fill))
+   setStroke(dp(1),look.edge)
+  }else setColor(color)
+  cornerRadius=dp(r).toFloat()
+ }
  private fun pressed(color:Int,r:Int)=android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(look.muted and 0xffffff or 0x33000000),box(color,r),box(Color.WHITE,r))
  private fun toast(t:String)=Toast.makeText(this,t,Toast.LENGTH_LONG).show()
  private fun LinearLayout.row()=LinearLayout(this@Main).also{it.gravity=Gravity.CENTER_VERTICAL;addView(it,LinearLayout.LayoutParams(-1,-2))}
@@ -101,20 +114,41 @@ class Main:Activity(){
  }
 
  // ---------- Построение окна ----------
+ /** Окно создано для стеклянной темы: переключение между стеклом и обычной темой пересоздаёт его. */
+ private var glassy=false
+ private var veil=0
+ private fun blurred()=Build.VERSION.SDK_INT>=31&&windowManager.isCrossWindowBlurEnabled
+ /** Затемнение обоев за стеклом: на светлых обоях и без размытия плотнее, чтобы текст читался. */
+ private fun veilColor():Int{
+  val g=look.glass?:return look.bg
+  val light=runCatching{
+   android.app.WallpaperManager.getInstance(this).getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)
+    ?.let{c->listOfNotNull(c.primaryColor,c.secondaryColor,c.tertiaryColor).maxOf{it.luminance()}>.35f}
+  }.getOrNull()?:true
+  return faded(look.bg,(if(light)g.bright else g.dark)+(if(blurred())0 else 20))
+ }
  private fun show(keep:Boolean=false){
   stopWave()
   val y=if(settings&&keep)scroll?.scrollY?:0 else 0
   stationList?.let{first=it.firstVisiblePosition;offset=it.getChildAt(0)?.top?:0}
   stationList=null;scroll=null
-  look=appLook();accent=accent(num("accent"));tint=readable(accent,look.card)
+  look=appLook();accent=accent(num("accent"));tint=readable(accent,look.ground)
+  val glass=look.glass
+  if((glass!=null)!=glassy){recreate();return}
+  veil=veilColor()
   setTheme(if(look.light)android.R.style.Theme_Material_Light_NoActionBar else android.R.style.Theme_Material_NoActionBar)
   @Suppress("DEPRECATION")
   window.apply{
-   statusBarColor=look.bg;navigationBarColor=look.bg
-   setBackgroundDrawable(ColorDrawable(look.bg))
+   val bars=if(glass==null)look.bg else Color.TRANSPARENT
+   statusBarColor=bars;navigationBarColor=bars
+   setBackgroundDrawable(ColorDrawable(veil))
+   if(glass!=null){
+    addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+    if(Build.VERSION.SDK_INT>=31)setBackgroundBlurRadius(dp(glass.blur))
+   }
    decorView.systemUiVisibility=if(look.light)View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0
   }
-  val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(look.bg);isFocusableInTouchMode=true}
+  val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;if(glass==null)setBackgroundColor(look.bg);isFocusableInTouchMode=true}
   setContentView(root)
   if(!settings){home(root);return}
   root.row().apply{
@@ -164,7 +198,7 @@ class Main:Activity(){
   info.text=if(s==null)"Добавьте станцию" else state+(if(rate.isEmpty())"" else " · $rate")
   // Станция расходует заметно больше выбранного качества, а экономного адреса нет.
   val heavy=Live.rate>num("quality",64)*13/10&&!valid(s?.low.orEmpty())
-  info.setTextColor(if(heavy)readable(0xffffa344.toInt(),look.card) else tint)
+  info.setTextColor(if(heavy)readable(0xffffa344.toInt(),look.ground) else tint)
   song.text=if(Live.active&&Live.track!=s?.name)Live.track else ""
   song.visibility=if(song.text.isEmpty())View.GONE else View.VISIBLE
   val full=bufferSeconds()
@@ -237,7 +271,7 @@ class Main:Activity(){
   if(!wide){card.background=box(look.card,24);card.setPadding(dp(16),dp(14),dp(16),dp(14))}
   val face=LinearLayout(this).apply{orientation=if(wide)LinearLayout.VERTICAL else LinearLayout.HORIZONTAL;gravity=Gravity.CENTER}
   card.addView(face,LinearLayout.LayoutParams(-1,-2))
-  cover=ImageView(this).apply{background=box(look.card,if(wide)36 else 16);clipToOutline=true}
+  cover=ImageView(this).apply{background=box(if(look.glass==null)look.card else 0x40000000,if(wide)36 else 16);clipToOutline=true}
   val art=if(wide)minOf(200,conf.screenHeightDp-330).coerceAtLeast(72) else 68
   face.addView(cover,dp(art),dp(art))
   val lines=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=if(wide)Gravity.CENTER_HORIZONTAL else Gravity.START}
@@ -307,7 +341,9 @@ class Main:Activity(){
   empty.text=if(all.isEmpty())"Нажмите +, чтобы открыть M3U или указать адрес станции." else if(fav&&query.isEmpty())"Отметьте станции сердцем, и они появятся здесь." else "Нет подходящих станций"
   val outline=symbol(love,look.muted);val filled=symbol(love,tint,true)
   val dots=symbol("M12,5m-1.6,0a1.6,1.6 0 1 0 3.2,0a1.6,1.6 0 1 0 -3.2,0M12,12m-1.6,0a1.6,1.6 0 1 0 3.2,0a1.6,1.6 0 1 0 -3.2,0M12,19m-1.6,0a1.6,1.6 0 1 0 3.2,0a1.6,1.6 0 1 0 -3.2,0",look.muted,true)
+  var playing=current()
   val adapter=object:BaseAdapter(){
+   override fun notifyDataSetChanged(){playing=current();super.notifyDataSetChanged()}
    override fun getCount()=matches.size
    override fun getItem(i:Int)=matches[i]
    override fun getItemId(i:Int)=i.toLong()
@@ -319,12 +355,12 @@ class Main:Activity(){
      icon("Действия",dots,40,11){}
      icon("Избранное",outline,44,11){}
     }
-    val now=s.url==current()?.url
-    row.setBackgroundColor(if(now)look.selected else Color.TRANSPARENT)
+    val now=s==playing
+    row.setBackgroundColor(if(!now)Color.TRANSPARENT else if(look.glass==null)look.selected else accent and 0xffffff or 0x44000000)
     (row.getChildAt(0) as TextView).apply{
      text=s.name;minHeight=dp(52);gravity=Gravity.CENTER_VERTICAL
      setTextColor(if(now)readable(accent,look.selected) else look.text);setTypeface(null,if(now)Typeface.BOLD else Typeface.NORMAL)
-     setOnClickListener{command("select",s.url,if(fav)FAVORITES else group);handler.postDelayed({if(!settings){(list.adapter as? BaseAdapter)?.notifyDataSetChanged();playerState()}},150)}
+     setOnClickListener{command("select",s.url,if(fav)FAVORITES else group,s.group);handler.postDelayed({if(!settings){(list.adapter as? BaseAdapter)?.notifyDataSetChanged();playerState()}},150)}
      setOnLongClickListener{v->v.startDragAndDrop(ClipData.newPlainText("station",s.name),View.DragShadowBuilder(v),s,0)}
     }
     row.setOnDragListener{_,e->
@@ -401,7 +437,8 @@ class Main:Activity(){
     if(n.isNotEmpty()&&n!=g){
      save(stations().map{if(it.group==g)it.copy(group=n) else it}.distinctBy{it.group to it.url})
      if(group==g)group=n
-     if(str("scope")==g)p.edit().putString("scope",n).apply()
+     val e=p.edit();for(k in listOf("scope","entry"))if(str(k)==g)e.putString(k,n)
+     e.apply()
      update()
     }
    }else{
@@ -421,15 +458,18 @@ class Main:Activity(){
    val urls=listOf(v[1],v[3],v[4]).map{if(it.isEmpty())"" else fixUrl(it).ifEmpty{"!"}}
    if(urls[0].isEmpty()||"!" in urls)toast("Проверьте адреса: нужны HTTP или HTTPS")
    else{
-    val a=Station(v[0].ifEmpty{hostOf(urls[0])},urls[0],v[2].ifEmpty{"Мои станции"},urls[1],urls[2],s.logo)
+    val a=Station(v[0].ifEmpty{hostOf(urls[0])},urls[0],v[2].ifEmpty{"Мои станции"},urls[1],urls[2],s.logo,if(urls[0]==s.url)s.type else "")
+    val chosen=current()==s
     val l=stations().toMutableList();val i=l.indexOf(s);if(i<0)l.add(a) else l[i]=a
-    if(i>=0&&a.url!=s.url){
+    if(i>=0){
      val e=p.edit()
-     if(favorite(s))e.putBoolean("fav"+a.url,true)
-     if(str("url")==s.url)e.putString("url",a.url)
+     if(a.url!=s.url&&favorite(s))e.putBoolean("fav"+a.url,true)
+     if(chosen)e.putString("url",a.url).putString("entry",a.group)
      e.apply()
     }
-    save(l.distinctBy{it.group to it.url});update()
+    save(l.distinctBy{it.group to it.url})
+    if(i>=0&&chosen&&Live.active)command("reload")
+    update()
    }
   }
  }
@@ -449,41 +489,56 @@ class Main:Activity(){
   @Suppress("DEPRECATION")
   startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE,name),code)
  }
- /** Сам проходит переадресации: стандартный клиент не переходит с http на https. */
- private fun download(from:String):InputStream{
-  check(online()){"Нет сети или разрешён только Wi-Fi"}
-  check(!limit()){"Достигнут лимит трафика"}
+ /** Сам проходит переадресации: стандартный клиент не переходит с http на https. Возвращает данные и конечный адрес. */
+ private fun download(from:String):Pair<ByteArray,String>{
   var u=from
   repeat(6){
+   gate()
    val c=URL(u).openConnection() as HttpURLConnection
-   c.connectTimeout=15000;c.readTimeout=20000;c.instanceFollowRedirects=false
-   when(c.responseCode){
-    in 200..299->return c.inputStream
-    301,302,303,307,308->{
-     val next=c.getHeaderField("Location").orEmpty();c.disconnect()
-     u=fixUrl(URL(URL(u),next).toString());check(u.isNotEmpty()){"Неверная переадресация"}
+   try{
+    c.connectTimeout=15000;c.readTimeout=20000;c.instanceFollowRedirects=false
+    when(val code=c.responseCode){
+     in 200..299->{
+      check(c.contentLengthLong<=MAX_LIST){"Файл больше 4 МБ"}
+      check(c.contentLengthLong<=left()){"Остатка трафика не хватит на этот файл"}
+      return read(c.inputStream,MAX_LIST,true) to u
+     }
+     301,302,303,307,308->{
+      val next=fixUrl(URL(URL(u),c.getHeaderField("Location").orEmpty()).toString())
+      check(next.isNotEmpty()){"Неверная переадресация"}
+      check(!downgrade(u,next)){"Сервер переводит с HTTPS на незащищённый HTTP"}
+      u=next
+     }
+     else->error("Сервер ответил кодом $code")
     }
-    else->{val code=c.responseCode;c.disconnect();error("Сервер ответил кодом $code")}
-   }
+   }finally{c.disconnect();Traffic.flush(this)}
   }
   error("Слишком много переадресаций")
  }
- private fun read(stream:InputStream,network:Boolean):ByteArray=stream.use{
+ private fun gate(){
+  check(online()){"Нет сети или разрешён только Wi-Fi"}
+  check(!limit()){"Достигнут лимит трафика"}
+ }
+ private fun read(stream:InputStream,max:Int,network:Boolean=false):ByteArray=stream.use{
   val out=java.io.ByteArrayOutputStream();val b=ByteArray(8192)
   while(true){
-   val n=it.read(b);if(n<0)break
+   if(network)gate()
+   // Лишний байт сверх предела нужен, только чтобы заметить слишком большой файл.
+   val want=minOf(b.size.toLong(),max+1L-out.size(),if(network)left().coerceAtLeast(1) else Long.MAX_VALUE).toInt()
+   val n=it.read(b,0,want);if(n<0)break
    if(network)count(n.toLong())
-   check(out.size()+n<=4194304){"Файл больше 4 МБ"};out.write(b,0,n)
+   check(out.size()+n<=max){"Файл больше ${max/1048576} МБ"};out.write(b,0,n)
   }
   out.toByteArray()
  }
- private fun load(g:String,base:String="",stream:()->InputStream){
+ private fun local(uri:Uri)=read(contentResolver.openInputStream(uri)!!,MAX_LIST) to ""
+ private fun load(g:String,from:String="",source:()->Pair<ByteArray,String>){
   val name=g.ifBlank{"Радио"}
   thread{
    try{
-    val bytes=read(stream(),base!="")
+    val (bytes,base)=source()
     val raw=String(bytes).let{if('\uFFFD' in it)String(bytes,charset("windows-1251")) else it}
-    val r=parse(raw,name,base);check(r.stations.isNotEmpty()){"В файле нет станций с адресами HTTP или HTTPS"}
+    val r=parse(raw,name,base,from);check(r.stations.isNotEmpty()){"В файле нет станций с адресами HTTP или HTTPS"}
     runOnUiThread{if(!isFinishing&&!isDestroyed){
      val groups=r.stations.map{it.group}.distinct()
      if(groups.size>1)choose("Плейлистов в файле: ${groups.size}",listOf("Сохранить разделение","Всё в один — $name")){
@@ -494,7 +549,7 @@ class Main:Activity(){
   }
  }
  private fun accept(l:List<Station>,skipped:Int){
-  save((stations()+l).distinctBy{it.group to it.url})
+  save(merge(stations(),l))
   group="";query="";fav=false;update()
   toast("Добавлено станций: ${l.size}"+(if(skipped>0)". Пропущено неподходящих адресов: $skipped" else ""))
  }
@@ -504,16 +559,26 @@ class Main:Activity(){
   if(result!=RESULT_OK)return
   val uri=data?.data?:return
   // «wt» обрезает прежний файл: иначе после короткого списка остаётся хвост старого.
-  fun write(text:String)=runCatching{contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter().use{it.write(text)}}
-   .onSuccess{toast("Сохранено")}.onFailure{toast("Не удалось записать файл")}
+  // Текст готовится до открытия файла: при ошибке прежний файл остаётся целым.
+  fun write(text:()->String){thread{
+   val r=runCatching{val t=text();contentResolver.openOutputStream(uri,"wt")!!.bufferedWriter().use{it.write(t)}}
+   runOnUiThread{toast(if(r.isSuccess)"Сохранено" else "Не удалось записать файл")}
+  }}
   when(req){
-   1->fields("Импорт M3U",listOf("Название плейлиста" to "Плейлист ${stations().map{it.group}.distinct().size+1}")){v->load(v[0]){contentResolver.openInputStream(uri)!!}}
-   2->write(exportList(stations().filter{group==""||it.group==group}))
-   3->write(backup())
+   1->fields("Импорт M3U",listOf("Название плейлиста" to "Плейлист ${stations().map{it.group}.distinct().size+1}")){v->load(v[0]){local(uri)}}
+   2->{val l=stations().filter{group==""||it.group==group};write{exportList(l)}}
+   3->{val all=p.all;write{makeBackup(all).also{check(it.toByteArray().size<=MAX_BACKUP);checkBackup(it)}}}
    4->confirm("Восстановить копию?","Станции, избранное и настройки в приложении будут заменены данными из файла.","Восстановить"){
-    runCatching{restore(String(read(contentResolver.openInputStream(uri)!!,false)))}
-     .onSuccess{if(Live.active)command("stop");group="";query="";fav=false;update();toast("Восстановлено станций: $it")}
-     .onFailure{toast("Это не резервная копия «Волны» или файл повреждён")}
+    thread{
+     // Файл проверяется целиком в фоне. До этого эфир и данные не трогаем.
+     val r=runCatching{checkBackup(String(read(contentResolver.openInputStream(uri)!!,MAX_BACKUP)))}
+     runOnUiThread{r.onSuccess{
+      if(Live.active)command("stop")
+      restore(it);group="";query="";fav=false
+      if(!isFinishing&&!isDestroyed)update() else Widget.refresh(this)
+      toast("Восстановлено станций: ${it.stations.size}")
+     }.onFailure{toast("Это не резервная копия «Волны» или файл повреждён. Данные не изменены.")}}
+    }
    }
   }
  }
