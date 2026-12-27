@@ -113,9 +113,13 @@ fun Context.restore(r:Restored){
  e.apply()
 }
 
+/** Читает выбор языка: auto — как в телефоне. */
+fun Context.language()=L.choose(str("lang","auto"),resources.configuration.locales[0].language)
+
 class Volna:android.app.Application(){
  override fun onCreate(){
   super.onCreate()
+  language()
   Traffic.migrate(this)
   if(num("ver")<8){
    val e=p.edit().putInt("ver",8)
@@ -127,5 +131,5 @@ class Volna:android.app.Application(){
   }
   channels().cancel(782)
  }
- override fun onConfigurationChanged(c:Configuration){super.onConfigurationChanged(c);Widget.refresh(this)}
+ override fun onConfigurationChanged(c:Configuration){super.onConfigurationChanged(c);language();Widget.refresh(this)}
 }

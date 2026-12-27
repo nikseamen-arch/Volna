@@ -5,11 +5,14 @@
 - Станции из M3U и M3U8, по ссылке или вручную, плейлисты, избранное и поиск.
 - Месячный и дневной лимит трафика, «Только Wi-Fi», выбор качества и экономный поток.
 - Темы Graphite Glass, Smoke Glass, светлая и тёмно-синяя. Виджет меняется вместе с темой.
+- Русский и английский язык, по умолчанию как в телефоне.
 - Таймер сна, резервная копия, две панели на раскрытом складном телефоне.
 
 <img src="docs/themes.jpg" width="560" alt="Темы Graphite Glass и Smoke Glass, под ними виджет">
 
 *Иллюстрация. Вид зависит от обоев и телефона.*
+
+**English.** Volna is an internet radio for Android with your own stations, made for expensive and unstable connections: it shows data use, keeps a buffer and reconnects by itself. The app is in Russian and English and follows the phone's language. No ads, no analytics. [Download the latest APK](https://github.com/nikseamen-arch/Volna/releases/latest).
 
 ## Установка
 
