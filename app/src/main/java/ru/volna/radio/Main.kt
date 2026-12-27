@@ -38,6 +38,8 @@ class Main:Activity(){
 
  // ---------- Жизненный цикл ----------
  override fun onCreate(b:Bundle?){
+  glassy=appLook().glass!=null
+  if(glassy)setTheme(R.style.Glass)
   super.onCreate(b);channels()
   if(!on("asked")&&Build.VERSION.SDK_INT>=33)permission()
   b?.let{
@@ -52,7 +54,7 @@ class Main:Activity(){
   b.putString("query",query);b.putBoolean("fav",fav);b.putString("wid",wid);b.putBoolean("notice",notice)
  }
  override fun onConfigurationChanged(c:Configuration){super.onConfigurationChanged(c);show(true)}
- override fun onResume(){super.onResume();resumed=true;handler.removeCallbacks(refresh);handler.post(refresh);if(settings)update()}
+ override fun onResume(){super.onResume();resumed=true;handler.removeCallbacks(refresh);handler.post(refresh);if(settings)update() else if(look.glass!=null&&veil!=veilColor())show(true)}
  override fun onPause(){resumed=false;stopWave();handler.removeCallbacks(refresh);super.onPause()}
  @Deprecated("Deprecated in Java")
  override fun onBackPressed(){
@@ -67,7 +69,17 @@ class Main:Activity(){
 
  // ---------- Элементы ----------
  private fun dp(n:Int)=(n*resources.displayMetrics.density+.5f).toInt()
- private fun box(color:Int,r:Int)=GradientDrawable().apply{setColor(color);cornerRadius=dp(r).toFloat()}
+ private fun box(color:Int,r:Int)=GradientDrawable().apply{
+  val g=look.glass
+  if(g!=null&&(color==look.card||color==look.raised)){
+   // Стекло: светлее сверху, с тонкой кромкой.
+   val fill=faded(look.bottom,g.opacity)
+   orientation=GradientDrawable.Orientation.TOP_BOTTOM
+   setColors(intArrayOf(faded(look.top,g.opacity),fill,fill))
+   setStroke(dp(1),look.edge)
+  }else setColor(color)
+  cornerRadius=dp(r).toFloat()
+ }
  private fun pressed(color:Int,r:Int)=android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(look.muted and 0xffffff or 0x33000000),box(color,r),box(Color.WHITE,r))
  private fun toast(t:String)=Toast.makeText(this,t,Toast.LENGTH_LONG).show()
  private fun LinearLayout.row()=LinearLayout(this@Main).also{it.gravity=Gravity.CENTER_VERTICAL;addView(it,LinearLayout.LayoutParams(-1,-2))}
@@ -102,20 +114,41 @@ class Main:Activity(){
  }
 
  // ---------- Построение окна ----------
+ /** Окно создано для стеклянной темы: переключение между стеклом и обычной темой пересоздаёт его. */
+ private var glassy=false
+ private var veil=0
+ private fun blurred()=Build.VERSION.SDK_INT>=31&&windowManager.isCrossWindowBlurEnabled
+ /** Затемнение обоев за стеклом: на светлых обоях и без размытия плотнее, чтобы текст читался. */
+ private fun veilColor():Int{
+  val g=look.glass?:return look.bg
+  val light=runCatching{
+   android.app.WallpaperManager.getInstance(this).getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)
+    ?.let{c->listOfNotNull(c.primaryColor,c.secondaryColor,c.tertiaryColor).maxOf{it.luminance()}>.35f}
+  }.getOrNull()?:true
+  return faded(look.bg,(if(light)g.bright else g.dark)+(if(blurred())0 else 20))
+ }
  private fun show(keep:Boolean=false){
   stopWave()
   val y=if(settings&&keep)scroll?.scrollY?:0 else 0
   stationList?.let{first=it.firstVisiblePosition;offset=it.getChildAt(0)?.top?:0}
   stationList=null;scroll=null
-  look=appLook();accent=accent(num("accent"));tint=readable(accent,look.card)
+  look=appLook();accent=accent(num("accent"));tint=readable(accent,look.ground)
+  val glass=look.glass
+  if((glass!=null)!=glassy){recreate();return}
+  veil=veilColor()
   setTheme(if(look.light)android.R.style.Theme_Material_Light_NoActionBar else android.R.style.Theme_Material_NoActionBar)
   @Suppress("DEPRECATION")
   window.apply{
-   statusBarColor=look.bg;navigationBarColor=look.bg
-   setBackgroundDrawable(ColorDrawable(look.bg))
+   val bars=if(glass==null)look.bg else Color.TRANSPARENT
+   statusBarColor=bars;navigationBarColor=bars
+   setBackgroundDrawable(ColorDrawable(veil))
+   if(glass!=null){
+    addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+    if(Build.VERSION.SDK_INT>=31)setBackgroundBlurRadius(dp(glass.blur))
+   }
    decorView.systemUiVisibility=if(look.light)View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0
   }
-  val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(look.bg);isFocusableInTouchMode=true}
+  val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;if(glass==null)setBackgroundColor(look.bg);isFocusableInTouchMode=true}
   setContentView(root)
   if(!settings){home(root);return}
   root.row().apply{
@@ -165,7 +198,7 @@ class Main:Activity(){
   info.text=if(s==null)"Добавьте станцию" else state+(if(rate.isEmpty())"" else " · $rate")
   // Станция расходует заметно больше выбранного качества, а экономного адреса нет.
   val heavy=Live.rate>num("quality",64)*13/10&&!valid(s?.low.orEmpty())
-  info.setTextColor(if(heavy)readable(0xffffa344.toInt(),look.card) else tint)
+  info.setTextColor(if(heavy)readable(0xffffa344.toInt(),look.ground) else tint)
   song.text=if(Live.active&&Live.track!=s?.name)Live.track else ""
   song.visibility=if(song.text.isEmpty())View.GONE else View.VISIBLE
   val full=bufferSeconds()
@@ -238,7 +271,7 @@ class Main:Activity(){
   if(!wide){card.background=box(look.card,24);card.setPadding(dp(16),dp(14),dp(16),dp(14))}
   val face=LinearLayout(this).apply{orientation=if(wide)LinearLayout.VERTICAL else LinearLayout.HORIZONTAL;gravity=Gravity.CENTER}
   card.addView(face,LinearLayout.LayoutParams(-1,-2))
-  cover=ImageView(this).apply{background=box(look.card,if(wide)36 else 16);clipToOutline=true}
+  cover=ImageView(this).apply{background=box(if(look.glass==null)look.card else 0x40000000,if(wide)36 else 16);clipToOutline=true}
   val art=if(wide)minOf(200,conf.screenHeightDp-330).coerceAtLeast(72) else 68
   face.addView(cover,dp(art),dp(art))
   val lines=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=if(wide)Gravity.CENTER_HORIZONTAL else Gravity.START}
@@ -323,7 +356,7 @@ class Main:Activity(){
      icon("Избранное",outline,44,11){}
     }
     val now=s==playing
-    row.setBackgroundColor(if(now)look.selected else Color.TRANSPARENT)
+    row.setBackgroundColor(if(!now)Color.TRANSPARENT else if(look.glass==null)look.selected else accent and 0xffffff or 0x44000000)
     (row.getChildAt(0) as TextView).apply{
      text=s.name;minHeight=dp(52);gravity=Gravity.CENTER_VERTICAL
      setTextColor(if(now)readable(accent,look.selected) else look.text);setTypeface(null,if(now)Typeface.BOLD else Typeface.NORMAL)
