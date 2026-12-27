@@ -2,7 +2,13 @@ package ru.volna.radio
 
 // Чистая логика без Android: её проверяют тесты app/src/test.
 
-data class Station(val name:String,val url:String,val group:String="Мои станции",val low:String="",val backup:String="",val logo:String="")
+data class Station(val name:String,val url:String,val group:String="Мои станции",val low:String="",val backup:String="",val logo:String="",val type:String="")
+const val HLS="hls"
+/** HLS узнаётся по расширению или по отметке, которую поставил импорт: у некоторых станций расширения в адресе нет. */
+fun isM3u8(u:String)=u.substringBefore('#').substringBefore('?').endsWith(".m3u8",true)
+fun isHls(s:Station,u:String)=isM3u8(u)||(s.type==HLS&&u==s.url)
+/** Переход с защищённого адреса на открытый. */
+fun downgrade(from:String,to:String)=from.startsWith("https://",true)&&!to.startsWith("https://",true)
 
 private val address=Regex("^(https?)://([^/?#\\s]+)([^\\s]*)$",RegexOption.IGNORE_CASE)
 fun valid(s:String)=address.matches(s)&&hostOf(s).isNotEmpty()
@@ -49,11 +55,12 @@ fun extName(line:String):String{
 private fun attribute(line:String,key:String)=Regex("$key=\"([^\"]*)\"",RegexOption.IGNORE_CASE).find(line)?.groupValues?.get(1)?.trim().orEmpty()
 
 class Parsed(val stations:List<Station>,val skipped:Int)
-fun parse(raw:String,group:String,base:String=""):Parsed{
+/** base — адрес, с которого список получен после переадресаций; self — адрес, который ввёл пользователь. */
+fun parse(raw:String,group:String,base:String="",self:String=base):Parsed{
  val lines=raw.removePrefix("\uFEFF").lines().map{it.trim()}
  if(lines.any{it.startsWith("#EXT-X-TARGETDURATION")||it.startsWith("#EXT-X-STREAM-INF")||it.startsWith("#EXT-X-MEDIA-SEQUENCE")})
-  return if(valid(base))Parsed(listOf(Station(group,base,group)),0) else Parsed(emptyList(),1)
- var name="";var logo="";var low="";var backup="";var section=""
+  return if(valid(self))Parsed(listOf(Station(group,self,group,type=if(isM3u8(self))"" else HLS)),0) else Parsed(emptyList(),1)
+ var name="";var logo="";var low="";var backup="";var section="";var type=""
  var skipped=0
  val out=mutableListOf<Station>()
  for(l in lines)when{
@@ -61,6 +68,7 @@ fun parse(raw:String,group:String,base:String=""):Parsed{
   l.startsWith("#EXTGRP:",true)->section=l.drop(8).trim()
   l.startsWith("#LOW:")->low=fixUrl(l.drop(5))
   l.startsWith("#BACKUP:")->backup=fixUrl(l.drop(8))
+  l.startsWith("#TYPE:")->type=if(l.drop(6).trim().equals(HLS,true))HLS else ""
   l.isNotBlank()&&!l.startsWith("#")->{
    val absolute=Regex("^[a-z][a-z0-9+.-]*://",RegexOption.IGNORE_CASE).containsMatchIn(l)
    val u=if(absolute||base.isEmpty())fixUrl(l) else runCatching{
@@ -68,8 +76,8 @@ fun parse(raw:String,group:String,base:String=""):Parsed{
     val encoded=fixUrl("http://x/$l").removePrefix("http://x/")
     fixUrl(java.net.URI(base).resolve(encoded).toString())
    }.getOrDefault("")
-   if(u.isNotEmpty())out.add(Station(name.ifBlank{hostOf(u)},u,section.ifBlank{group},low,backup,logo)) else skipped++
-   name="";logo="";low="";backup="";section=""
+   if(u.isNotEmpty())out.add(Station(name.ifBlank{hostOf(u)},u,section.ifBlank{group},low,backup,logo,type)) else skipped++
+   name="";logo="";low="";backup="";section="";type=""
   }
  }
  return Parsed(out.distinctBy{it.group to it.url},skipped)
@@ -79,7 +87,23 @@ fun parseList(raw:String,group:String,base:String="")=parse(raw,group,base).stat
 private fun clean(s:String)=s.replace('"','\'').replace('\n',' ').replace('\r',' ')
 fun exportList(list:List<Station>)="#EXTM3U\n"+list.joinToString(""){
  "#EXTINF:-1 tvg-logo=\"${clean(it.logo)}\" group-title=\"${clean(it.group)}\",${it.name.replace('\n',' ')}\n"+
- (if(it.low.isEmpty())"" else "#LOW:${it.low}\n")+(if(it.backup.isEmpty())"" else "#BACKUP:${it.backup}\n")+"${it.url}\n"
+ (if(it.low.isEmpty())"" else "#LOW:${it.low}\n")+(if(it.backup.isEmpty())"" else "#BACKUP:${it.backup}\n")+(if(it.type.isEmpty())"" else "#TYPE:${it.type}\n")+"${it.url}\n"
+}
+
+/** Добавляет импортированные станции. Прежние правки сохраняются, но отметка HLS дополняется. */
+fun merge(old:List<Station>,new:List<Station>):List<Station>{
+ val types=new.filter{it.type.isNotEmpty()}.associate{(it.group to it.url) to it.type}
+ return (old.map{if(it.type.isEmpty())it.copy(type=types[it.group to it.url].orEmpty()) else it}+new).distinctBy{it.group to it.url}
+}
+/** Один адрес может быть в нескольких плейлистах с разными экономными потоками: сначала ищем точную пару. */
+fun pick(all:List<Station>,url:String,group:String,scope:String):Station?{
+ val same=all.filter{it.url==url}
+ return same.find{it.group==group}?:same.find{it.group==scope}?:same.firstOrNull()?:all.firstOrNull()
+}
+/** Нужно ли заново открыть эфир после правки играющей станции. */
+fun streamChanged(old:Station,new:Station,running:String,quality:Int):Boolean{
+ val a=variant(old,quality,0);val b=variant(new,quality,0)
+ return a!=b||running !in listOf(new.url,new.low,new.backup)||isHls(old,running)!=isHls(new,running)
 }
 
 fun retrySeconds(n:Int)=listOf(2,5,10,15,30,60)[n.coerceIn(0,5)]
@@ -95,6 +119,22 @@ fun effectiveQuality(chosen:Int,satellite:Boolean,saver:Boolean,used:Long,limit:
  satellite->minOf(chosen,64)
  else->chosen
 }
+/** Байты в памяти, разложенные по дням поступления: полночь между сбросами не переносит их на новые сутки. */
+class Tally{
+ private val days=HashMap<String,Long>()
+ @Synchronized fun add(day:String,bytes:Long){if(bytes>0)days[day]=(days[day]?:0)+bytes}
+ /** Ключ — день «2026-12-31» или месяц «2026-12». */
+ @Synchronized fun sum(key:String)=days.entries.sumOf{if(it.key.startsWith(key))it.value else 0L}
+ @Synchronized fun drain():Map<String,Long> =HashMap(days).also{days.clear()}
+}
+/** Остаток до ближайшего лимита. Ноль в лимите означает «без ограничения». */
+fun remaining(usedDay:Long,limitDay:Long,usedMonth:Long,limitMonth:Long)=minOf(
+ if(limitDay>0)(limitDay-usedDay).coerceAtLeast(0) else Long.MAX_VALUE,
+ if(limitMonth>0)(limitMonth-usedMonth).coerceAtLeast(0) else Long.MAX_VALUE)
+/** Состояние без секунд обратного отсчёта: при погашенном экране виджет не перерисовывается ради них. */
+fun quietState(t:String)=t.replace(Regex("\\d+"),"")
+/** Масштаб подложки виджета: вдвое крупнее для малых размеров, но не больше 240 тысяч точек. */
+fun plateScale(w:Int,h:Int)=minOf(2.0,kotlin.math.sqrt(240_000.0/(w.toDouble()*h))).toFloat()
 /** На сколько часов хватит остатка при заданном битрейте. */
 fun hoursLeft(used:Long,limit:Long,kbps:Int):Double=if(kbps<=0||limit<=used)0.0 else (limit-used)/traffic(kbps,3600).toDouble()
 
