@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+ <!-- Окно стеклянных тем: без windowIsTranslucent Android не размывает обои за ним. -->
+ <style name="Glass" parent="@android:style/Theme.Material.NoActionBar">
+  <item name="android:windowIsTranslucent">true</item>
+ </style>
+</resources>
