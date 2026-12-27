@@ -82,4 +82,50 @@ class CoreTest{
   assertEquals(128,m.kbps());m.add(0,1);assertEquals(0,m.kbps())
   assertEquals(128,steady(128,131));assertEquals(140,steady(128,140));assertEquals(0,steady(128,0));assertEquals(64,steady(0,64))
  }
+ @Test fun addressAfterRedirect(){
+  val list="#EXTM3U\nlive.mp3"
+  assertEquals("https://b.com/radio/live.mp3",parse(list,"g","https://b.com/radio/list.m3u","https://a.com/start").stations.single().url)
+  assertTrue(downgrade("https://a.com","http://a.com"))
+  assertFalse(downgrade("http://a.com","https://a.com"));assertFalse(downgrade("http://a.com","http://b.com"));assertFalse(downgrade("HTTPS://a.com","https://b.com"))
+ }
+ @Test fun hlsWithoutExtension(){
+  val raw="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nlow/index"
+  val h=parse(raw,"g","https://cdn.com/x","https://a.com/live?token=1").stations.single()
+  assertEquals("https://a.com/live?token=1",h.url);assertEquals(HLS,h.type)
+  assertTrue(isHls(h,h.url));assertFalse(isHls(h,"https://a.com/low.mp3"));assertFalse(isHls(s,s.url))
+  assertTrue(isHls(s,"https://a.com/a.M3U8?x=1"));assertFalse(isM3u8("https://a.com/a?x=.m3u8"))
+  assertEquals("",parse(raw,"g","https://a.com/a.m3u8").stations.single().type)
+  assertEquals(listOf(h),parseList(exportList(listOf(h)),"другое"))
+  // Повторный импорт дополняет старую запись, не теряя её правок.
+  assertEquals(listOf(h.copy(name="Моё",type=HLS)),merge(listOf(h.copy(name="Моё",type="")),listOf(h)))
+ }
+ @Test fun sameAddressInTwoGroups(){
+  val a=Station("A","http://x.com","A","http://a.com/low");val b=Station("B","http://x.com","B","http://b.com/low")
+  val l=listOf(a,b)
+  assertEquals(b,pick(l,b.url,"B",""));assertEquals(b,pick(l,b.url,"","B"));assertEquals(b,pick(l,b.url,"B",FAVORITES))
+  assertEquals(a,pick(l,a.url,"",""));assertEquals(a,pick(l,"нет","B","B"));assertNull(pick(emptyList(),"","",""))
+  val c=Station("C","http://c.com","B");val three=l+c
+  val n=neighbour(three,b.url,"B",1){false}!!
+  assertEquals(c,n);assertEquals(b,neighbour(three,n.url,"B",-1){false})
+ }
+ @Test fun editingRunningStation(){
+  assertFalse(streamChanged(s,s.copy(name="Новое",group="Другая"),s.low,64))
+  assertTrue(streamChanged(s,s.copy(low="https://n.com"),s.low,64))
+  assertFalse(streamChanged(s,s.copy(low="https://n.com"),s.url,128))
+  assertTrue(streamChanged(s,s.copy(url="https://n.com"),s.url,128))
+  // Играет резервный поток, а правят другое поле.
+  assertFalse(streamChanged(s,s.copy(name="Новое"),s.backup,64));assertTrue(streamChanged(s,s.copy(backup=""),s.backup,64))
+ }
+ @Test fun trafficByDay(){
+  val t=Tally();t.add("2026-12-31",100);t.add("2027-01-01",30);t.add("2027-01-01",5);t.add("2027-01-01",0)
+  assertEquals(100L,t.sum("2026-12"));assertEquals(35L,t.sum("2027-01-01"));assertEquals(35L,t.sum("2027-01"))
+  assertEquals(mapOf("2026-12-31" to 100L,"2027-01-01" to 35L),t.drain());assertEquals(0L,t.sum("2027-01"));assertTrue(t.drain().isEmpty())
+  assertEquals(Long.MAX_VALUE,remaining(5,0,5,0));assertEquals(20L,remaining(80,100,10,1000));assertEquals(1L,remaining(80,100,999,1000));assertEquals(0L,remaining(120,100,0,0))
+ }
+ @Test fun quietWidget(){
+  assertEquals(quietState("Повтор через 59 с"),quietState("Повтор через 8 с"))
+  assertNotEquals(quietState("Повтор через 8 с"),quietState("Ожидание сети"))
+  assertEquals(2f,plateScale(280,100),0f)
+  val z=plateScale(480,250);assertTrue(480*z*250*z<=240_100f&&z>1f)
+ }
 }
