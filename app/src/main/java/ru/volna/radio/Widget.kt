@@ -9,7 +9,7 @@ class Heart:BroadcastReceiver(){
  override fun onReceive(c:Context,i:Intent){with(c){current()?.let{val k="fav"+it.url;p.edit().putBoolean(k,!on(k)).apply();Widget.refresh(c)}}}
 }
 fun Context.channels():NotificationManager=getSystemService(NotificationManager::class.java).apply{
- createNotificationChannels(listOf(NotificationChannel("radio","Медиаплеер",2),NotificationChannel("panel","Карточка эфира",2).apply{setShowBadge(false)}))
+ createNotificationChannels(listOf(NotificationChannel("radio",L("Медиаплеер","Media player"),2),NotificationChannel("panel",L("Карточка эфира","Live card"),2).apply{setShowBadge(false)}))
 }
 fun Context.allowed()=channels().let{it.areNotificationsEnabled()&&it.getNotificationChannel("panel").importance!=0}
 class Widget:AppWidgetProvider(){
@@ -22,7 +22,7 @@ class Widget:AppWidgetProvider(){
  val nm=channels()
  if(Live.active&&on("extra",true)&&allowed()){
  val n=Notification.Builder(c,"panel").setSmallIcon(R.drawable.status_wave).setOnlyAlertOnce(true).setOngoing(true).setShowWhen(false)
- .setContentTitle(current()?.name?:"Волна").setContentText(Live.state).setContentIntent(open(c)).apply{TrackArt.current(c)?.let{setLargeIcon(it)}}
+ .setContentTitle(current()?.name?:L("Волна","Volna")).setContentText(L.state(Live.state)).setContentIntent(open(c)).apply{TrackArt.current(c)?.let{setLargeIcon(it)}}
  .setStyle(Notification.DecoratedCustomViewStyle()).setCustomContentView(card(c,"N",275,46))
  .setCustomBigContentView(card(c,"N",295,102)).build()
  nm.notify(782,n)
@@ -95,11 +95,11 @@ class Widget:AppWidgetProvider(){
  Canvas(bar).drawRect(0f,0f,320f*seconds/(if(demo)30 else bufferSeconds()),6f,brush)
  r.setImageViewBitmap(R.id.progress,bar)
  visible(R.id.progress,flag("progress")&&h>=56)
- text(R.id.title,s?.name?:if(demo)"Radio Record" else "Добавить M3U",fg,size)
+ text(R.id.title,s?.name?:if(demo)"Radio Record" else L("Добавить M3U","Add an M3U"),fg,size)
  visible(R.id.title,wide&&flag("station"))
- val state=if(demo)"В эфире  ·  128 кбит/с" else Live.state
+ val state=L.state(if(demo)"В эфире  ·  128 кбит/с" else Live.state)
  val rate=state.substringAfter("  ·  ","")
- text(R.id.detail,state.substringBefore("  ·  ")+(if(active)" · $seconds с" else ""),accent,12)
+ text(R.id.detail,state.substringBefore("  ·  ")+(if(active)L(" · $seconds с"," · $seconds s") else ""),accent,12)
  visible(R.id.detail,wide)
  val song=listOf(rate.takeIf{flag("rate")},(if(demo)"Deep & Tech" else Live.track).takeIf{flag("details")&&it!=s?.name}).filterNot{it.isNullOrBlank()}.joinToString("  ·  ")
  text(R.id.song,song,fg,12);visible(R.id.song,tall&&wide&&(song!=""||flag("clock")))
@@ -116,10 +116,10 @@ class Widget:AppWidgetProvider(){
  Canvas(b).apply{scale(3f,3f);drawPath(androidx.core.graphics.PathParser.createPathFromPathData(path)!!,brush)}
  r.setImageViewBitmap(id,b);r.setContentDescription(id,desc)
  }
- button(R.id.prev,"M4,4h3v16H4z M20,4L8,12l12,8z",fg,"Предыдущая")
- button(R.id.next,"M17,4h3v16h-3z M4,4l12,8L4,20z",fg,"Следующая")
- button(R.id.play,if(active)"M5,4h5v16H5z M14,4h5v16h-5z" else "M5,3l15,9L5,21z",accent,if(active)"Пауза" else "Играть")
- button(R.id.fav,"M12,21L3,12C-2,5 6,-1 12,6C18,-1 26,5 21,12Z",accent,"Избранное",!on("fav"+s?.url))
+ button(R.id.prev,"M4,4h3v16H4z M20,4L8,12l12,8z",fg,L("Предыдущая","Previous"))
+ button(R.id.next,"M17,4h3v16h-3z M4,4l12,8L4,20z",fg,L("Следующая","Next"))
+ button(R.id.play,if(active)"M5,4h5v16H5z M14,4h5v16h-5z" else "M5,3l15,9L5,21z",accent,if(active)L("Пауза","Pause") else L("Играть","Play"))
+ button(R.id.fav,"M12,21L3,12C-2,5 6,-1 12,6C18,-1 26,5 21,12Z",accent,L("Избранное","Favorites"),!on("fav"+s?.url))
  r.setOnClickPendingIntent(R.id.fav,PendingIntent.getBroadcast(c,0,Intent(c,Heart::class.java),PendingIntent.FLAG_IMMUTABLE))
  bind(R.id.play,"toggle");bind(R.id.prev,"prev");bind(R.id.next,"next")
  val fav=if(wide&&h>=115)stations().asSequence().filter{on("fav"+it.url)}.take(3).toList() else emptyList()

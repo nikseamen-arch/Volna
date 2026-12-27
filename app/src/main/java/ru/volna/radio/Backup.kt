@@ -4,7 +4,7 @@ import org.json.*
 // Формат резервной копии и списка станций. Без Android: проверяет BackupTest.
 
 const val MAX_BACKUP=32*1024*1024
-val localKeys=setOf("asked","ver")
+val localKeys=setOf("asked","ver","lang")
 
 fun decodeStations(raw:String):List<Station>{
  val a=JSONArray(raw)

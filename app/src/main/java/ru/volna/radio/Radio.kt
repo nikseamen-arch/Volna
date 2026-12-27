@@ -94,8 +94,8 @@ class Radio:MediaSessionService(){
  override fun onGetSession(c:MediaSession.ControllerInfo)=session
 
  private fun note(text:String):Notification=Notification.Builder(this,"radio").setSmallIcon(R.drawable.status_wave)
-  .setContentTitle(current()?.name?:"Волна").setContentText(text).setContentIntent(Widget.open(this)).setOnlyAlertOnce(true).setOngoing(true)
-  .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?,"Остановить",
+  .setContentTitle(current()?.name?:L("Волна","Volna")).setContentText(L.state(text)).setContentIntent(Widget.open(this)).setOnlyAlertOnce(true).setOngoing(true)
+  .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?,L("Остановить","Stop"),
    PendingIntent.getForegroundService(this,7,Intent(this,Radio::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)).build()).build()
  private fun hold(text:String){startForeground(781,note(text))}
  // Пока плеер остановлен между попытками, Media3 снимает сервис с переднего плана. Держим его сами.
