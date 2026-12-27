@@ -44,8 +44,8 @@ object TrackArt {
   return Bitmap.createScaledBitmap(b,(b.width*scale).toInt().coerceAtLeast(1),(b.height*scale).toInt().coerceAtLeast(1),true)
  }
  private fun networkAllowed(c:Context)=enabled(c)&&c.str("artTraffic","embedded")=="network"&&!c.on("sat")&&c.online()&&!c.limit()
- private fun download(c:Context,u:String):ByteArray?{
-  if(!networkAllowed(c)||!valid(u))return null
+ private fun download(c:Context,u:String,alive:()->Boolean):ByteArray?{
+  if(!alive()||!networkAllowed(c)||!valid(u))return null
   val connection=URL(u).openConnection() as HttpURLConnection
   try{
    connection.instanceFollowRedirects=false;connection.connectTimeout=4000;connection.readTimeout=4000
@@ -54,8 +54,9 @@ object TrackArt {
    connection.inputStream.use{input->
     val buf=ByteArray(8192)
     while(true){
-     if(!networkAllowed(c))return null
-     val n=input.read(buf,0,minOf(buf.size,MAX+1-out.size()))
+     // Эфир остановлен или песня сменилась: дочитывать картинку незачем.
+     if(!alive()||!networkAllowed(c))return null
+     val n=input.read(buf,0,minOf(buf.size,MAX+1-out.size()).toLong().coerceAtMost(c.left().coerceAtLeast(1)).toInt())
      if(n<0)break
      c.count(n.toLong())
      if(out.size()+n>MAX)return null
@@ -63,9 +64,10 @@ object TrackArt {
     }
    }
    return out.toByteArray()
-  } finally {connection.disconnect()}
+  } finally {connection.disconnect();Traffic.flush(c)}
  }
- @Synchronized fun request(c:Context,m:MediaMetadata):ListenableFuture<Bitmap>{
+ @Synchronized fun request(owner:Context,m:MediaMetadata):ListenableFuture<Bitmap>{
+  val c=owner.applicationContext
   if(!Live.active)return missing
   val title=m.title?.toString().orEmpty()
   val track=title.isNotBlank()&&title!=c.current()?.name
@@ -76,10 +78,11 @@ object TrackArt {
   clear();key=next
   if(!enabled(c)||!track||(data==null&&url==null))return missing
   val future=SettableFuture.create<Bitmap>();pending=future
+  fun alive()=synchronized(this){key==next&&pending===future}
   worker.execute{
-   if(synchronized(this){key!=next||pending!==future}){future.setException(IllegalStateException("Композиция изменилась"));return@execute}
+   if(!alive()){future.setException(IllegalStateException("Композиция изменилась"));return@execute}
    val result=runCatching{
-    cache.get(next)?: (data?.let(::decode)?:url?.let{download(c,it)}?.let(::decode))?.also{cache.put(next,it)}
+    cache.get(next)?: (data?.let(::decode)?:url?.let{download(c,it,::alive)}?.let(::decode))?.also{cache.put(next,it)}
    }.getOrNull()
    main.post{
     synchronized(this){

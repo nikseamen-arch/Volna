@@ -9,14 +9,12 @@ import androidx.media3.datasource.*
 import androidx.media3.exoplayer.*
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.*
-import java.util.concurrent.atomic.AtomicLong
 
 class Radio:MediaSessionService(){
  private val h=Handler(Looper.getMainLooper())
  private lateinit var ex:ExoPlayer
  private lateinit var session:MediaSession
  private val meter=AudioMeter()
- private val bytes=AtomicLong()
  private var wanted=false
  private var attempts=0
  private var retry=0L
@@ -26,6 +24,7 @@ class Radio:MediaSessionService(){
  private var track=""
  private var pending=false
  private var runningUrl=""
+ private var running:Station?=null
  private var runningQuality=0
  private var sinceUrl=""
  private var outage=0L
@@ -37,6 +36,17 @@ class Radio:MediaSessionService(){
  private val wifi by lazy{(applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF,"volna:reconnect").apply{setReferenceCounted(false)}}
  private val network=object:ConnectivityManager.NetworkCallback(){
   override fun onAvailable(n:Network){h.post{if(wanted&&retry>0&&online())startStream()}}
+ }
+ private val exhausted=Runnable{if(wanted&&limit())halt("Лимит трафика")}
+ /** Проверяет остаток перед каждым соединением и чтением, поэтому быстрый буфер или сегмент HLS не проскакивает лимит. */
+ private inner class Guard(private val d:DataSource):DataSource{
+  private fun check(){if(limit()){h.removeCallbacks(exhausted);h.post(exhausted);throw java.io.IOException("Лимит трафика")}}
+  override fun addTransferListener(l:TransferListener)=d.addTransferListener(l)
+  override fun open(s:DataSpec):Long{check();return d.open(s)}
+  override fun read(b:ByteArray,o:Int,n:Int):Int{check();return d.read(b,o,n)}
+  override fun getUri():Uri?=d.uri
+  override fun getResponseHeaders():Map<String,List<String>> =d.responseHeaders
+  override fun close()=d.close()
  }
  private val begin=Runnable{pending=false;if(wanted)startStream()}
 
@@ -50,12 +60,12 @@ class Radio:MediaSessionService(){
     override fun onTransferInitializing(s:DataSource,d:DataSpec,n:Boolean){}
     override fun onTransferStart(s:DataSource,d:DataSpec,n:Boolean){}
     override fun onTransferEnd(s:DataSource,d:DataSpec,n:Boolean){}
-    override fun onBytesTransferred(s:DataSource,d:DataSpec,n:Boolean,b:Int){if(n)bytes.addAndGet(b.toLong())}
+    override fun onBytesTransferred(s:DataSource,d:DataSpec,n:Boolean,b:Int){if(n)count(b.toLong())}
    })
   val duration=bufferSeconds()*1000
   val delay=if(on("reserve"))duration-1000 else 2000
   val load=DefaultLoadControl.Builder().setBufferDurationsMs(duration,duration,delay,minOf(delay,if(on("sat"))10000 else 5000)).setPrioritizeTimeOverSizeThresholds(true).build()
-  ex=ExoPlayer.Builder(this,MeterFactory(this,meter)).setLoadControl(load).setMediaSourceFactory(DefaultMediaSourceFactory(source)).setAudioAttributes(AudioAttributes.DEFAULT,true).setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_NETWORK).build()
+  ex=ExoPlayer.Builder(this,MeterFactory(this,meter)).setLoadControl(load).setMediaSourceFactory(DefaultMediaSourceFactory(DataSource.Factory{Guard(source.createDataSource())})).setAudioAttributes(AudioAttributes.DEFAULT,true).setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_NETWORK).build()
   ex.addListener(object:Player.Listener{
    override fun onPlayerError(error:PlaybackException){lost()}
    override fun onPlaybackStateChanged(state:Int){if(state==Player.STATE_ENDED)lost()}
@@ -96,15 +106,16 @@ class Radio:MediaSessionService(){
  override fun onTaskRemoved(rootIntent:Intent?){if(!wanted)super.onTaskRemoved(rootIntent)}
 
  override fun onStartCommand(i:Intent?,f:Int,id:Int):Int{
-  if(i?.action !in listOf("toggle","select","prev","next","sleep","stop"))return super.onStartCommand(i,f,id)
+  if(i?.action !in listOf("toggle","select","prev","next","sleep","stop","reload"))return super.onStartCommand(i,f,id)
   if(!wanted)hold("Подключение")
   when(i?.action){
    "sleep"->{armSleep();if(!wanted)halt()}
    "stop"->halt()
+   "reload"->reload()
    "prev"->step(-1)
    "next"->step(1)
    "select"->{
-    val e=p.edit().putString("url",i.getStringExtra("url"))
+    val e=p.edit().putString("url",i.getStringExtra("url")).putString("entry",i.getStringExtra("entry").orEmpty())
     i.getStringExtra("scope")?.let{e.putString("scope",it)}
     e.apply();attempts=0;startStream()
    }
@@ -123,12 +134,21 @@ class Radio:MediaSessionService(){
  }
  private fun step(n:Int){
   val s=neighbour(stations(),str("url").ifEmpty{current()?.url.orEmpty()},str("scope"),n){favorite(it)}?:return halt()
-  p.edit().putString("url",s.url).apply()
+  p.edit().putString("url",s.url).putString("entry",s.group).apply()
   if(limit())return halt("Лимит трафика")
   // Быстрое перелистывание не открывает поток каждой промежуточной станции.
   engage();attempts=0;retry=0;stable=0;track="";pending=true
   TrackArt.clear();meter.clear();ex.stop();publish("Подключение")
   h.removeCallbacks(begin);h.postDelayed(begin,600)
+ }
+ /** Правка играющей станции: заново открываем эфир, только если изменился сам поток. */
+ private fun reload(){
+  if(!wanted)return halt()
+  val s=current()?:return halt()
+  val old=running
+  // При ожидании сети или повтора новый адрес возьмёт следующая попытка.
+  if(pending||retry>0||old==null){attempts=0;return}
+  if(streamChanged(old,s,runningUrl,runningQuality)){attempts=0;startStream()} else running=s
  }
  private fun startStream(){
   val s=current()?:return halt()
@@ -142,23 +162,23 @@ class Radio:MediaSessionService(){
   val q=quality()
   val u=variant(s,q,attempts)
   if(u.isEmpty())return halt("Поток недоступен")
-  runningUrl=u;runningQuality=q
+  runningUrl=u;runningQuality=q;running=s
   ex.trackSelectionParameters=ex.trackSelectionParameters.buildUpon().setMaxAudioBitrate(q*1000).setForceLowestBitrate(q<=32).build()
   val item=MediaItem.Builder().setUri(u).setMediaMetadata(MediaMetadata.Builder().setArtist(s.name).setTitle(s.name).build())
-  if(hls(u))item.setMimeType(MimeTypes.APPLICATION_M3U8)
+  if(isHls(s,u))item.setMimeType(MimeTypes.APPLICATION_M3U8)
   ex.setMediaItem(item.build());ex.prepare();ex.play();publish("Подключение")
  }
- private fun hls(u:String)=Uri.parse(u).path?.endsWith(".m3u8",true)==true
  private fun stayAwake(){
   val now=SystemClock.elapsedRealtime()
   if(outage==0L)outage=now
   // Не дольше десяти минут на один обрыв, иначе ожидание сети посадит батарею.
   val left=600_000L-(now-outage)
-  if(left>0){wake.acquire(left);if(!wifi.isHeld)wifi.acquire()} else rest()
+  if(left>0){wake.acquire(left+5000);if(!wifi.isHeld)wifi.acquire()} else rest()
  }
  private fun rest(){if(wake.isHeld)wake.release();if(wifi.isHeld)wifi.release()}
  private fun lost(){
   if(!wanted||retry>0)return
+  if(limit())return halt("Лимит трафика")
   if(!on("auto",true))return halt("Поток недоступен")
   retry=SystemClock.elapsedRealtime()+retrySeconds(attempts++)*1000
   stayAwake()
@@ -166,10 +186,10 @@ class Radio:MediaSessionService(){
   runCatching{hold("Повторное подключение")}
  }
  private fun halt(msg:String="Пауза"){
-  wanted=false;pending=false;h.removeCallbacks(begin);TrackArt.clear();retry=0;sleep=0;attempts=0;outage=0;sinceUrl=""
+  wanted=false;pending=false;h.removeCallbacks(begin);TrackArt.clear();retry=0;sleep=0;attempts=0;outage=0;sinceUrl="";running=null
   Live.sleepAt=0;Live.once=-1
   ex.pause();ex.stop();rest()
-  count(bytes.getAndSet(0));Traffic.flush(this)
+  Traffic.flush(this)
   publish(msg);stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()
  }
  private fun publish(t:String){
@@ -180,12 +200,12 @@ class Radio:MediaSessionService(){
   Live.active=wanted;Live.track=track;Live.seconds=b
   Live.state=t+(if(rate.isNotEmpty())"  ·  $rate" else "")
   // При погашенном экране виджет обновляется только при смене станции, песни или состояния.
-  val key="$t$track$wanted${str("url")}"+if(power.isInteractive)"$rate${b/5}" else ""
+  val screen=power.isInteractive
+  val key="${if(screen)t else quietState(t)}$track$wanted${str("url")}"+if(screen)"$rate${b/5}" else ""
   if(status!=key){status=key;Widget.refresh(this)}
  }
  private val tick=object:Runnable{
   override fun run(){
-   count(bytes.getAndSet(0))
    val now=SystemClock.elapsedRealtime()
    if(outage!=0L&&now-outage>600_000L)rest()
    if(wanted)TrackArt.request(this@Radio,ex.mediaMetadata)
@@ -197,7 +217,7 @@ class Radio:MediaSessionService(){
     retry>0->publish(if(online())"Повтор через ${(retry-now)/1000+1} с" else "Ожидание сети")
     quality()!=runningQuality->current()?.let{s->
      // Переподключаемся, только если для нового качества действительно есть другой поток.
-     val q=quality();if(hls(runningUrl)||variant(s,q,0)!=variant(s,runningQuality,0)){attempts=0;startStream()} else{runningQuality=q}
+     val q=quality();if(isHls(s,runningUrl)||variant(s,q,0)!=variant(s,runningQuality,0)){attempts=0;startStream()} else{runningQuality=q}
     }
     ex.isPlaying->{if(++stable>10){attempts=0;if(outage!=0L){outage=0;rest()}};publish("В эфире")}
     ex.playbackSuppressionReason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE->publish("Приостановлено")
@@ -208,7 +228,7 @@ class Radio:MediaSessionService(){
  }
  override fun onDestroy(){
   cm.unregisterNetworkCallback(network);h.removeCallbacksAndMessages(null)
-  count(bytes.getAndSet(0));Traffic.flush(this);TrackArt.clear();rest()
+  Traffic.flush(this);TrackArt.clear();rest()
   if(wanted){wanted=false;publish("Пауза")}
   session.release();ex.release();super.onDestroy()
  }

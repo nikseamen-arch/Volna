@@ -28,18 +28,19 @@ class Widget:AppWidgetProvider(){
  nm.notify(782,n)
  }else nm.cancel(782)
  }
-// Подложка «стекло»: градиент темы и светлая кромка. Рисуется вдвое крупнее и кэшируется.
+// Подложка «стекло»: градиент темы и светлая кромка. Рисуется крупнее показа, но с пределом размера, и кэшируется.
  private val plates=android.util.LruCache<String,Bitmap>(6)
  private fun glass(w:Int,h:Int,s:Style,edge:Boolean):Bitmap{
  val key="$w $h ${s.look.id} ${s.opacity} ${s.radius} $edge"
  plates.get(key)?.let{return it}
- val b=Bitmap.createBitmap(w*2,h*2,Bitmap.Config.ARGB_8888)
+ val zoom=plateScale(w,h)
+ val b=Bitmap.createBitmap((w*zoom).toInt(),(h*zoom).toInt(),Bitmap.Config.ARGB_8888)
  val alpha=s.opacity*255/100
  fun tint(c:Int)=c and 0xffffff or (alpha shl 24)
  val pen=Paint(Paint.ANTI_ALIAS_FLAG)
  pen.shader=LinearGradient(0f,0f,0f,h.toFloat(),tint(s.look.top),tint(s.look.bottom),Shader.TileMode.CLAMP)
  Canvas(b).apply{
- scale(2f,2f)
+ scale(b.width/w.toFloat(),b.height/h.toFloat())
  val r=s.radius.toFloat()
  drawRoundRect(0f,0f,w.toFloat(),h.toFloat(),r,r,pen)
  if(edge&&alpha>0){pen.shader=null;pen.style=Paint.Style.STROKE;pen.strokeWidth=1f;pen.color=s.look.edge
@@ -78,8 +79,8 @@ class Widget:AppWidgetProvider(){
  fun text(id:Int,v:String,color:Int,sz:Int){
  r.setTextViewText(id,v);r.setTextColor(id,color);r.setTextViewTextSize(id,2,sz.toFloat())
  }
- fun bind(id:Int,a:String,u:String="",scope:String?=null){
- r.setOnClickPendingIntent(id,if(s==null)open(c) else PendingIntent.getForegroundService(c,31*k.hashCode()+id,Intent(c,Radio::class.java).setAction(a).putExtra("url",u).putExtra("scope",scope),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+ fun bind(id:Int,a:String,u:String="",scope:String?=null,entry:String=""){
+ r.setOnClickPendingIntent(id,if(s==null)open(c) else PendingIntent.getForegroundService(c,31*k.hashCode()+id,Intent(c,Radio::class.java).setAction(a).putExtra("url",u).putExtra("scope",scope).putExtra("entry",entry),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
  }
  r.setOnClickPendingIntent(R.id.base,open(c))
  val width=w.coerceIn(100,480)
@@ -121,10 +122,10 @@ class Widget:AppWidgetProvider(){
  button(R.id.fav,"M12,21L3,12C-2,5 6,-1 12,6C18,-1 26,5 21,12Z",accent,"Избранное",!on("fav"+s?.url))
  r.setOnClickPendingIntent(R.id.fav,PendingIntent.getBroadcast(c,0,Intent(c,Heart::class.java),PendingIntent.FLAG_IMMUTABLE))
  bind(R.id.play,"toggle");bind(R.id.prev,"prev");bind(R.id.next,"next")
- val fav=stations().filter{on("fav"+it.url)}
+ val fav=if(wide&&h>=115)stations().asSequence().filter{on("fav"+it.url)}.take(3).toList() else emptyList()
  listOf(R.id.f0,R.id.f1,R.id.f2).forEachIndexed{i,v->
  visible(v,h>=115+i*30&&i<fav.size&&wide)
- fav.getOrNull(i)?.let{text(v,"♥   "+it.name,fg,13);bind(v,"select",it.url,FAVORITES)}
+ fav.getOrNull(i)?.let{text(v,"♥   "+it.name,fg,13);bind(v,"select",it.url,FAVORITES,it.group)}
  }
  r
  }
