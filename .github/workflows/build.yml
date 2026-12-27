@@ -103,5 +103,5 @@ jobs:
           if gh release view "v$version" > /dev/null 2>&1; then
             echo "::warning::Версия $version уже выпущена, её APK не изменён. Для нового выпуска увеличьте versionCode и versionName."
           else
-            gh release create "v$version" "dist/Volna-$version.apk" --title "Волна $version" --notes-file CHANGELOG.md --target "$GITHUB_SHA"
+            gh release create "v$version" "dist/Volna-$version.apk" --title "Волна $version" --notes-file RELEASE.md --target "$GITHUB_SHA"
           fi
