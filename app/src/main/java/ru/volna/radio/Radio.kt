@@ -88,6 +88,8 @@ class Radio:MediaSessionService(){
    override fun isCommandAvailable(c:Int)=availableCommands.contains(c)
   }
   session=MediaSession.Builder(this,controls).setBitmapLoader(TrackArt.loader(this)).setSessionActivity(Widget.open(this)).build()
+  // Эфир запускают командой, а не контроллером Media3. Без этой строки служба не знает о сессии и не показывает системный плеер.
+  addSession(session)
   cm.registerDefaultNetworkCallback(network)
   h.post(tick)
  }
@@ -95,8 +97,11 @@ class Radio:MediaSessionService(){
 
  private fun note(text:String):Notification=Notification.Builder(this,"radio").setSmallIcon(R.drawable.status_wave)
   .setContentTitle(current()?.name?:L("Волна","Volna")).setContentText(L.state(text)).setContentIntent(Widget.open(this)).setOnlyAlertOnce(true).setOngoing(true)
-  .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?,L("Остановить","Stop"),
-   PendingIntent.getForegroundService(this,7,Intent(this,Radio::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)).build()).build()
+  .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource("android",android.R.drawable.ic_media_pause),L("Остановить","Stop"),
+   PendingIntent.getForegroundService(this,7,Intent(this,Radio::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)).build())
+  // Та же сессия, чтобы системный плеер не пропадал при смене станции и повторном подключении.
+  .setStyle(Notification.MediaStyle().setMediaSession(session.platformToken).setShowActionsInCompactView(0))
+  .setVisibility(Notification.VISIBILITY_PUBLIC).build()
  private fun hold(text:String){startForeground(781,note(text))}
  // Пока плеер остановлен между попытками, Media3 снимает сервис с переднего плана. Держим его сами.
  override fun onUpdateNotification(session:MediaSession,startInForegroundRequired:Boolean){
