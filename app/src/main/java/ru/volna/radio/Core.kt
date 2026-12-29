@@ -106,6 +106,9 @@ fun streamChanged(old:Station,new:Station,running:String,quality:Int):Boolean{
  return a!=b||running !in listOf(new.url,new.low,new.backup)||isHls(old,running)!=isHls(new,running)
 }
 
+/** Две строки системного плеера: песня и станция, а без названия песни — станция и программа. */
+fun caption(track:String,station:String,app:String)=if(track.isBlank()||track==station)station to app else track to station
+
 fun retrySeconds(n:Int)=listOf(2,5,10,15,30,60)[n.coerceIn(0,5)]
 fun traffic(kbps:Int,seconds:Int)=kbps*125L*seconds
 fun variant(s:Station,quality:Int,attempt:Int):String{

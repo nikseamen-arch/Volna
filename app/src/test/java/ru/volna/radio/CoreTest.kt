@@ -128,4 +128,9 @@ class CoreTest{
   assertEquals(2f,plateScale(280,100),0f)
   val z=plateScale(480,250);assertTrue(480*z*250*z<=240_100f&&z>1f)
  }
+ @Test fun systemPlayerDoesNotRepeatTheStation(){
+  assertEquals("groove" to "Волна",caption("groove","groove","Волна"))
+  assertEquals("groove" to "Волна",caption(" ","groove","Волна"))
+  assertEquals("Song" to "groove",caption("Song","groove","Волна"))
+ }
 }

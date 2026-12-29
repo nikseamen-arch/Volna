@@ -84,6 +84,12 @@ class Radio:MediaSessionService(){
    override fun seekToPrevious(){step(-1)}
    override fun seekToNextMediaItem(){step(1)}
    override fun seekToPreviousMediaItem(){step(-1)}
+   // Пока песня неизвестна, вместо повтора станции стоит название программы.
+   override fun getMediaMetadata():MediaMetadata{
+    val m=super.getMediaMetadata();val name=ex.currentMediaItem?.mediaMetadata?.title?.toString()?:return m
+    val (title,artist)=caption(m.title?.toString().orEmpty(),name,L("Волна","Volna"))
+    return m.buildUpon().setTitle(title).setArtist(artist).build()
+   }
    override fun getAvailableCommands()=super.getAvailableCommands().buildUpon().addAll(Player.COMMAND_SEEK_TO_NEXT,Player.COMMAND_SEEK_TO_PREVIOUS,Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM).build()
    override fun isCommandAvailable(c:Int)=availableCommands.contains(c)
   }

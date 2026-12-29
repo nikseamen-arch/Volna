@@ -788,7 +788,7 @@ class Main:Activity(){
   notice=true
   val nm=channels()
   panel().apply{
-   toggle(L("Дополнительная карточка","Extra card"),"extra",true,L("Отдельно от плеера Android","Separate from the Android player")){if(it&&!allowed())permission()}
+   toggle(L("Дополнительная карточка","Extra card"),"extra",false,L("Отдельно от плеера Android","Separate from the Android player")){if(it&&!allowed())permission()}
    line(L("Разрешение","Permission"),if(allowed())L("Карточка разрешена","The card is allowed") else L("Нет доступа, нажмите для настройки","No access, tap to set up")){if(nm.areNotificationsEnabled())sys("panel") else permission()}
    line(L("Проверить карточку","Test the card"),L("Показать на 20 секунд без запуска потока","Show for 20 seconds without starting the stream")){
     if(!allowed()){if(!nm.areNotificationsEnabled())permission() else sys("panel")}

@@ -20,7 +20,7 @@ class Widget:AppWidgetProvider(){
  fun refresh(c:Context)=with(c){
  val m=AppWidgetManager.getInstance(c);ids(c).forEach{render(c,m,it)}
  val nm=channels()
- if(Live.active&&on("extra",true)&&allowed()){
+ if(Live.active&&on("extra")&&allowed()){
  val n=Notification.Builder(c,"panel").setSmallIcon(R.drawable.status_wave).setOnlyAlertOnce(true).setOngoing(true).setShowWhen(false)
  .setContentTitle(current()?.name?:L("Волна","Volna")).setContentText(L.state(Live.state)).setContentIntent(open(c)).apply{TrackArt.current(c)?.let{setLargeIcon(it)}}
  .setStyle(Notification.DecoratedCustomViewStyle()).setCustomContentView(card(c,"N",275,46))
