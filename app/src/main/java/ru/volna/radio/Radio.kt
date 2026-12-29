@@ -25,6 +25,9 @@ class Radio:MediaSessionService(){
  private var pending=false
  private var runningUrl=""
  private var running:Station?=null
+ /** Название станции, которой сейчас достаются байты. Читается из потока загрузки. */
+ @Volatile private var payer=""
+ private var ticked=0L
  private var runningQuality=0
  private var sinceUrl=""
  private var outage=0L
@@ -60,7 +63,7 @@ class Radio:MediaSessionService(){
     override fun onTransferInitializing(s:DataSource,d:DataSpec,n:Boolean){}
     override fun onTransferStart(s:DataSource,d:DataSpec,n:Boolean){}
     override fun onTransferEnd(s:DataSource,d:DataSpec,n:Boolean){}
-    override fun onBytesTransferred(s:DataSource,d:DataSpec,n:Boolean,b:Int){if(n)count(b.toLong())}
+    override fun onBytesTransferred(s:DataSource,d:DataSpec,n:Boolean,b:Int){if(n){count(b.toLong());Usage.add(payer,Use(bytes=b.toLong()))}}
    })
   val duration=bufferSeconds()*1000
   val delay=if(on("reserve"))duration-1000 else 2000
@@ -174,6 +177,7 @@ class Radio:MediaSessionService(){
   val u=variant(s,q,attempts)
   if(u.isEmpty())return halt("Поток недоступен")
   runningUrl=u;runningQuality=q;running=s
+  payer=s.name;Usage.add(payer,Use(links=1))
   ex.trackSelectionParameters=ex.trackSelectionParameters.buildUpon().setMaxAudioBitrate(q*1000).setForceLowestBitrate(q<=32).build()
   val item=MediaItem.Builder().setUri(u).setMediaMetadata(MediaMetadata.Builder().setArtist(s.name).setTitle(s.name).build())
   if(isHls(s,u))item.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -218,6 +222,14 @@ class Radio:MediaSessionService(){
  private val tick=object:Runnable{
   override fun run(){
    val now=SystemClock.elapsedRealtime()
+   // Не больше пяти секунд за раз: после сна телефона отсчёт не должен прыгнуть.
+   val passed=((now-ticked)/1000).coerceIn(0,5)
+   if(passed>0){
+    if(ticked>0&&wanted&&ex.isPlaying)Usage.add(payer,Use(seconds=passed,dark=if(power.isInteractive)0 else passed,
+     rated=if(Live.rate>0)passed else 0,kbits=Live.rate*passed))
+    // Остаток секунды переходит в следующий отсчёт.
+    ticked=if(now-ticked<6000)ticked+passed*1000 else now
+   }
    if(outage!=0L&&now-outage>600_000L)rest()
    if(wanted)TrackArt.request(this@Radio,ex.mediaMetadata)
    if(wanted&&!pending)when{

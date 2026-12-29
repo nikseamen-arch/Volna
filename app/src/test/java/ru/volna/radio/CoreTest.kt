@@ -133,4 +133,28 @@ class CoreTest{
   assertEquals("groove" to "Волна",caption(" ","groove","Волна"))
   assertEquals("Song" to "groove",caption("Song","groove","Волна"))
  }
+ @Test fun reportKeepsEveryStationApart(){
+  val t=UseTally()
+  t.add("2026-12-29","Rock, Pop & Jazz 80",Use(bytes=1000,links=1))
+  t.add("2026-12-29","Rock, Pop & Jazz 80",Use(seconds=5,dark=5,rated=5,kbits=155))
+  t.add("2026-12-29","groove",Use(bytes=7))
+  t.add("2026-12-30","groove",Use(bytes=9))
+  t.add("2026-12-29","",Use(bytes=100))
+  val day=t.of("2026-12-29")
+  assertEquals(setOf("Rock, Pop & Jazz 80","groove"),day.keys)
+  assertEquals(31,day.getValue("Rock, Pop & Jazz 80").kbps)
+  assertEquals(day,decodeUses(encodeUses(day)))
+  assertEquals(2,t.drain().size)
+  assertTrue(t.of("2026-12-29").isEmpty())
+ }
+ @Test fun reportSurvivesBrokenLines(){
+  assertTrue(decodeUses("").isEmpty())
+  assertEquals(mapOf("A" to Use(1,2,3,4,5,6)),decodeUses("broken\n1 2 3 4 5 6 A\n1 x 3 4 5 6 B"))
+  assertEquals(0,Use(bytes=5).kbps)
+  assertEquals(mapOf("A" to Use(bytes=3)),joinUses(mapOf("A" to Use(bytes=1)),mapOf("A" to Use(bytes=2))))
+ }
+ @Test fun russianWordForms(){
+  fun w(n:Int)=plural(n,"подключение","подключения","подключений")
+  assertEquals(listOf("подключение","подключения","подключений","подключений","подключение","подключений"),listOf(1,3,5,11,21,112).map(::w))
+ }
 }

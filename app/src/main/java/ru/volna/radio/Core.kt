@@ -109,6 +109,14 @@ fun streamChanged(old:Station,new:Station,running:String,quality:Int):Boolean{
 /** Две строки системного плеера: песня и станция, а без названия песни — станция и программа. */
 fun caption(track:String,station:String,app:String)=if(track.isBlank()||track==station)station to app else track to station
 
+/** Форма русского слова при числе. */
+fun plural(n:Int,one:String,few:String,many:String)=when{
+ n%100 in 11..14->many
+ n%10==1->one
+ n%10 in 2..4->few
+ else->many
+}
+
 fun retrySeconds(n:Int)=listOf(2,5,10,15,30,60)[n.coerceIn(0,5)]
 fun traffic(kbps:Int,seconds:Int)=kbps*125L*seconds
 fun variant(s:Station,quality:Int,attempt:Int):String{
@@ -130,6 +138,36 @@ class Tally{
  @Synchronized fun sum(key:String)=days.entries.sumOf{if(it.key.startsWith(key))it.value else 0L}
  @Synchronized fun drain():Map<String,Long> =HashMap(days).also{days.clear()}
 }
+/** Расход одной станции: байты, секунды эфира, из них при погашенном экране, подключения. rated и kbits дают среднюю измеренную скорость. */
+data class Use(val bytes:Long=0,val seconds:Long=0,val dark:Long=0,val links:Int=0,val rated:Long=0,val kbits:Long=0){
+ operator fun plus(o:Use)=Use(bytes+o.bytes,seconds+o.seconds,dark+o.dark,links+o.links,rated+o.rated,kbits+o.kbits)
+ val kbps get()=if(rated>0)((kbits+rated/2)/rated).toInt() else 0
+}
+/** Отчёт по станциям в памяти, по дням. Хранятся только названия, без адресов. */
+class UseTally{
+ private val days=HashMap<String,HashMap<String,Use>>()
+ @Synchronized fun add(day:String,station:String,u:Use){
+  if(station.isBlank())return
+  val m=days.getOrPut(day){HashMap()};m[station]=(m[station]?:Use())+u
+ }
+ @Synchronized fun of(day:String):Map<String,Use> =HashMap(days[day]?:emptyMap<String,Use>())
+ @Synchronized fun drain():Map<String,Map<String,Use>> =HashMap<String,Map<String,Use>>(days).also{days.clear()}
+}
+fun joinUses(a:Map<String,Use>,b:Map<String,Use>):Map<String,Use> =(a.keys+b.keys).associateWith{(a[it]?:Use())+(b[it]?:Use())}
+/** Строка на станцию, числа впереди: в названии может быть любой знак, кроме переноса. */
+fun encodeUses(m:Map<String,Use>)=m.entries.joinToString("\n"){(n,u)->
+ listOf(u.bytes,u.seconds,u.dark,u.links,u.rated,u.kbits).joinToString(" ")+" "+n.replace('\n',' ').replace('\r',' ')
+}
+fun decodeUses(raw:String):Map<String,Use>{
+ val out=HashMap<String,Use>()
+ raw.split('\n').forEach{l->
+  val f=l.split(' ',limit=7)
+  val n=f.take(6).mapNotNull{it.toLongOrNull()}
+  if(f.size==7&&n.size==6&&f[6].isNotBlank())out[f[6]]=(out[f[6]]?:Use())+Use(n[0],n[1],n[2],n[3].toInt(),n[4],n[5])
+ }
+ return out
+}
+
 /** Остаток до ближайшего лимита. Ноль в лимите означает «без ограничения». */
 fun remaining(usedDay:Long,limitDay:Long,usedMonth:Long,limitMonth:Long)=minOf(
  if(limitDay>0)(limitDay-usedDay).coerceAtLeast(0) else Long.MAX_VALUE,

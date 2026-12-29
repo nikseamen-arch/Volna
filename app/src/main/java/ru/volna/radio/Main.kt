@@ -59,7 +59,7 @@ class Main:Activity(){
  @Deprecated("Deprecated in Java")
  override fun onBackPressed(){
   when{
-   settings&&page.isNotEmpty()->{page="";show()}
+   settings&&page.isNotEmpty()->{page=if(page=="use")"net" else "";show()}
    settings->{settings=false;show()}
    query.isNotEmpty()||fav||group.isNotEmpty()->{query="";fav=false;group="";show()}
    else->@Suppress("DEPRECATION") super.onBackPressed()
@@ -160,7 +160,7 @@ class Main:Activity(){
   col=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(4),dp(16),dp(24))}
   s.addView(col);root.addView(s,LinearLayout.LayoutParams(-1,0,1f));scroll=s
   when(page){
-   "stations"->stationsPage();"net"->netPage();"widgets"->widgetPage();"notify"->notifyPage();"art"->artPage();"look"->lookPage()
+   "stations"->stationsPage();"net"->netPage();"use"->usePage();"widgets"->widgetPage();"notify"->notifyPage();"art"->artPage();"look"->lookPage()
    else->mainPage()
   }
   s.post{s.scrollTo(0,y)}
@@ -584,7 +584,7 @@ class Main:Activity(){
  }
 
  // ---------- Настройки: общие элементы ----------
- private val titles get()=mapOf("" to L("Настройки","Settings"),"stations" to L("Станции","Stations"),"net" to L("Сеть и звук","Network and sound"),"widgets" to L("Виджеты","Widgets"),"notify" to L("Уведомления","Notifications"),"art" to L("Обложки и анимация","Covers and animation"),"look" to L("Оформление","Appearance"))
+ private val titles get()=mapOf("" to L("Настройки","Settings"),"stations" to L("Станции","Stations"),"net" to L("Сеть и звук","Network and sound"),"use" to L("Расход по станциям","Data by station"),"widgets" to L("Виджеты","Widgets"),"notify" to L("Уведомления","Notifications"),"art" to L("Обложки и анимация","Covers and animation"),"look" to L("Оформление","Appearance"))
  private fun panel(color:Int=look.card)=LinearLayout(this).apply{
   orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(4),dp(18),dp(4));background=box(color,num("curve",22).coerceIn(0,32));clipToOutline=true
   col.addView(this,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})
@@ -728,6 +728,10 @@ class Main:Activity(){
    if(monthLimit()+dayLimit()>0)line(L("Израсходовано","Used"),L("Сегодня ${mb(Traffic.used(this@Main,day()))}, за месяц ${mb(Traffic.used(this@Main,month()))}","Today ${mb(Traffic.used(this@Main,day()))}, this month ${mb(Traffic.used(this@Main,month()))}"))
   }
   hint(L("Качество меняет расход, только если у станции есть экономный адрес или HLS с несколькими вариантами. Счёт приблизительный и не заменяет учёт оператора.","Quality changes data use only if the station has a low-data address or HLS with several variants. The count is approximate and does not replace your operator's."))
+  panel().apply{
+   val top=Usage.of(this@Main,listOf(day())).maxByOrNull{it.value.bytes}?.key
+   line(L("Расход по станциям","Data by station"),L("Сегодня ","Today ")+mb(Traffic.used(this@Main,day()))+(if(top!=null)L(", больше всего $top",", most by $top") else "")){open("use")}
+  }
   head(L("Воспроизведение","Playback"))
   panel().apply{
    toggle(L("Автоподключение","Reconnect automatically"),"auto",true,L("Восстанавливать эфир после обрыва","Resume the stream after a drop"))
@@ -735,6 +739,78 @@ class Main:Activity(){
    toggle(L("Накопить запас до старта","Fill the buffer before starting"),"reserve",false,L("Эфир начнётся позже, но реже прервётся","Starts later but breaks up less often"))
    number(L("Таймер сна при каждом запуске","Sleep timer at every start"),"timer",0,L("мин","min"),0..720){Live.once=-1;if(Live.active)command("sleep")}
   }
+ }
+ private var span=0
+ private fun span(seconds:Long):String{
+  val m=(seconds+30)/60
+  return if(m<60)L("$m мин","$m min") else L("${m/60} ч ${m%60} мин","${m/60} h ${m%60} min")
+ }
+ private fun links(n:Int)=if(L.en)(if(n==1)"1 connection" else "$n connections") else "$n "+plural(n,"подключение","подключения","подключений")
+ private fun usePage(){
+  val today=java.time.LocalDate.now()
+  val days=when(span){0->listOf(today);1->listOf(today.minusDays(1));else->(6L downTo 0L).map{today.minusDays(it)}}
+  val used=Usage.of(this,days.map{it.toString()})
+  val total=days.sumOf{Traffic.used(this,it.toString())}
+  col.row().apply{
+   setPadding(0,0,0,dp(12))
+   listOf(L("Сегодня","Today"),L("Вчера","Yesterday"),L("7 дней","7 days")).forEachIndexed{i,t->
+    addView(TextView(this@Main).apply{
+     text=t;textSize=15f;gravity=Gravity.CENTER;setTextColor(look.text);isSelected=i==span
+     background=box(if(i==span)look.selected else look.card,22);setOnClickListener{span=i;show()}
+    },LinearLayout.LayoutParams(0,dp(44),1f).apply{if(i>0)marginStart=dp(8)})
+   }
+  }
+  panel().apply{
+   setPadding(dp(18),dp(14),dp(18),dp(14))
+   val all=used.values.fold(Use()){a,u->a+u}
+   row().apply{label(mb(total),28,look.text,true);label(L("${span(all.seconds)} в эфире","${span(all.seconds)} on air"),14,look.muted)}
+   fun fact(t:String,v:String)=row().apply{setPadding(0,dp(8),0,0);label(t,14,look.muted,true);label(v,14)}
+   fact(L("При погашенном экране","With the screen off"),span(all.dark))
+   fact(L("Подключений","Connections"),"${all.links}")
+   if(span==2){
+    val sums=days.map{Traffic.used(this@Main,it.toString())};val most=sums.max().coerceAtLeast(1)
+    row().apply{
+     gravity=Gravity.BOTTOM;setPadding(0,dp(14),0,0)
+     days.forEachIndexed{i,d->
+      val name=d.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT,if(L.en)java.util.Locale.ENGLISH else java.util.Locale("ru"))
+      addView(LinearLayout(this@Main).apply{
+       orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL;contentDescription="$name, ${mb(sums[i])}"
+       label("%.0f".format(sums[i]/1e6),12)
+       addView(View(this@Main).apply{background=box(if(i==days.lastIndex)accent else look.muted,4)},LinearLayout.LayoutParams(-1,dp(3)+(dp(64)*sums[i]/most).toInt()).apply{topMargin=dp(3);bottomMargin=dp(3)})
+       label(name,12,look.muted)
+      },LinearLayout.LayoutParams(0,-2,1f).apply{if(i>0)marginStart=dp(8)})
+     }
+    }
+   }
+  }
+  val rows=used.entries.filter{it.value.bytes>=50_000||it.value.seconds>=60}.sortedByDescending{it.value.bytes}
+  // Обложки и импорт, а также байты, скачанные до появления отчёта.
+  val rest=total-rows.sumOf{it.value.bytes}
+  if(rows.isEmpty())hint(L("По станциям пока ничего нет. Отчёт заполняется, когда играет эфир.","Nothing by station yet. The report fills up while the radio plays."))
+  if(rows.isNotEmpty()||rest>=50_000)panel().apply{
+   val most=maxOf(rows.firstOrNull()?.value?.bytes?:0,rest,1)
+   fun entry(name:String,bytes:Long,below:CharSequence){
+    if(childCount>0)addView(View(this@Main).apply{setBackgroundColor(look.line)},-1,1)
+    val box=LinearLayout(this@Main).apply{orientation=LinearLayout.VERTICAL;setPadding(0,dp(12),0,dp(12))}
+    addView(box,-1,-2)
+    box.row().apply{label(name,16,look.text,true).apply{maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END};label(mb(bytes),16).setPadding(dp(10),0,0,0)}
+    box.addView(bar().apply{max=1000;progress=(bytes*1000/most).toInt()},LinearLayout.LayoutParams(-1,dp(6)).apply{topMargin=dp(6);bottomMargin=dp(6)})
+    box.label("",13,look.muted).text=below
+   }
+   val goal=num("quality",64)
+   rows.forEach{(name,u)->
+    val text=android.text.SpannableStringBuilder(span(u.seconds))
+    if(u.kbps>0){
+     text.append("  ·  ");val from=text.length
+     text.append(L("${u.kbps} кбит/с","${u.kbps} kbps"))
+     // Тот же запас, что у оранжевой скорости в плеере.
+     if(u.kbps>goal*13/10)text.setSpan(android.text.style.ForegroundColorSpan(readable(0xffffa344.toInt(),look.ground)),from,text.length,0)
+    }
+    entry(name,u.bytes,text.append("  ·  ").append(links(u.links)))
+   }
+   if(rest>=50_000)entry(L("Прочее","Other"),rest,L("Обложки, импорт и расход до появления отчёта","Covers, imports and data used before this report"))
+  }
+  hint(L("Оранжевым отмечена скорость выше выбранного качества. Отчёт хранится на телефоне 31 день.","Orange marks a speed above the chosen quality. The report is kept on the phone for 31 days."))
  }
  private val policies=listOf("embedded","network","off")
  private val policyNames get()=listOf(L("Экономия: только из потока","Saving: from the stream only"),L("Загружать по ссылке из потока","Download from the stream's link"),L("Обложки отключены","Covers are off"))

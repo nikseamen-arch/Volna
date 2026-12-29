@@ -62,6 +62,7 @@ object Traffic{
  }
  @Synchronized fun flush(c:Context){
   saved=android.os.SystemClock.elapsedRealtime()
+  Usage.flush(c)
   val f=file(c);val sums=HashMap<String,Long>()
   pending.drain().forEach{(d,b)->for(k in listOf(d,d.take(7)))sums[k]=(sums[k]?:0)+b}
   if(sums.isEmpty())return
@@ -83,6 +84,23 @@ object Traffic{
   f.all.keys.filter{it.length==10&&it<edge}.forEach{e.remove(it)}
   e.apply()
  }
+}
+/** Отчёт по станциям: копится в памяти и пишется вместе со счётчиком трафика. Хранится 31 день, в резервную копию не входит. */
+object Usage{
+ private val pending=UseTally()
+ private fun file(c:Context)=c.getSharedPreferences("usage",0)
+ fun add(station:String,u:Use)=pending.add(day(),station,u)
+ @Synchronized fun flush(c:Context){
+  val fresh=pending.drain()
+  if(fresh.isEmpty())return
+  val f=file(c);val e=f.edit()
+  fresh.forEach{(d,m)->e.putString(d,encodeUses(joinUses(stored(c,d),m)))}
+  val edge=LocalDate.now().minusDays(30).toString()
+  f.all.keys.filter{it<edge}.forEach{e.remove(it)}
+  e.apply()
+ }
+ private fun stored(c:Context,d:String)=decodeUses(runCatching{file(c).getString(d,"")}.getOrNull().orEmpty())
+ @Synchronized fun of(c:Context,days:List<String>):Map<String,Use> =days.fold(emptyMap()){all,d->joinUses(all,joinUses(stored(c,d),pending.of(d)))}
 }
 fun Context.count(bytes:Long)=Traffic.add(this,bytes)
 fun Context.monthLimit()=num("limit")*1000000L
