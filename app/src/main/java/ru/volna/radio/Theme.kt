@@ -15,8 +15,11 @@ class Glass(val opacity:Int,val blur:Int,val dark:Int,val bright:Int,val ground:
 class Look(
  val id:String,private val ru:String,private val english:String,val light:Boolean,
  val bg:Int,val card:Int,val line:Int,val selected:Int,val raised:Int,
- val text:Int,val muted:Int,val top:Int,val bottom:Int,val edge:Int,val opacity:Int,val glass:Glass?=null
+ val text:Int,val muted:Int,val top:Int,val bottom:Int,val edge:Int,val opacity:Int,val glass:Glass?=null,
+ /** Строгая компоновка с рамкой и нумерованным списком: плотность стекла шапки и нижней панели, %. 0 — обычная. */
+ val frame:Int=0
 ){
+ val pro get()=frame>0
  val title get()=L(ru,english)
  /** Фон, на котором должен читаться текст. */
  val ground get()=glass?.ground?:card
@@ -27,6 +30,10 @@ val LOOKS=listOf(
   Glass(82,18,45,60,hex("#2A2C31"))),
  Look("smoked","Smoke Glass · дымчатое стекло","Smoke Glass",false,hex("#14161C"),hex("#393B42"),0x26ffffff,hex("#3C5377"),hex("#464A51"),Color.WHITE,hex("#D8D9DE"),hex("#5D5E64"),hex("#393B42"),0x40ffffff,60,
   Glass(60,30,25,52,hex("#585B62"))),
+ Look("graphitepro","Graphite Pro · строгий графит","Graphite Pro",false,hex("#0C0F17"),hex("#1B1C1F"),0x26ffffff,hex("#3E3F43"),hex("#2A2C31"),Color.WHITE,hex("#C6C8CF"),hex("#2B2F3D"),hex("#1B1C1F"),0x80ffffff.toInt(),86,
+  Glass(95,8,50,64,hex("#3A3D47")),45),
+ Look("smokepro","Smoke Pro · строгая дымка","Smoke Pro",false,hex("#12161F"),hex("#1D1E21"),0x2effffff,hex("#434448"),hex("#33363D"),Color.WHITE,hex("#DADCE2"),hex("#56606F"),hex("#2A2D34"),0x99ffffff.toInt(),64,
+  Glass(92,8,22,58,hex("#5C6472")),36),
  Look("frost","Light Frost · светлый иней","Light Frost",true,hex("#DFE2E6"),hex("#F4F5F7"),hex("#D6DADE"),hex("#D3E2F8"),Color.WHITE,hex("#14161A"),hex("#4A515B"),hex("#F6F7F9"),hex("#D0D4DA"),0xbfffffff.toInt(),91),
  Look("navy","Тёмно-синяя · как раньше","Dark blue",false,hex("#060A12"),hex("#141F31"),hex("#25344B"),hex("#1D3A66"),hex("#1F2E47"),Color.WHITE,hex("#A5B6CB"),hex("#203144"),hex("#0E1828"),0x44ffffff,82)
 )
